@@ -1,0 +1,41 @@
+version: 1
+
+# enforce: block/redact for real.
+# dry-run: detect and audit only. Start here to tune false positives.
+mode: dry-run
+
+# Action for built-in secret detectors (cloud keys, tokens, private keys...).
+# One of: off | log | warn | redact | block
+builtin_secrets: block
+
+rules:
+  - id: client-code-names
+    type: keywords
+    keywords: ["Project Example", "ExampleClient"]
+    action: redact
+
+  - id: internal-hostnames
+    type: regex
+    pattern: '\b[a-z0-9-]+\.corp\.example\.internal\b'
+    action: warn
+
+# Files the agent must not read (compiled to Claude Code permission deny rules).
+blocked_paths:
+  - ".env"
+  - ".env.*"
+  - "secrets/**"
+  - "**/*.pem"
+  - "**/*.key"
+
+gateway:
+  listen: "127.0.0.1:8787"
+  routes:
+    - prefix: "/v1/messages"          # Anthropic Messages API
+      upstream: "https://api.anthropic.com"
+    - prefix: "/v1/chat/completions"  # OpenAI-compatible
+      upstream: "https://api.openai.com"
+    - prefix: "/v1/responses"         # OpenAI Responses API
+      upstream: "https://api.openai.com"
+
+audit:
+  path: "scainer-audit.jsonl"   # empty = stderr
