@@ -1,0 +1,71 @@
+version: 2
+
+project_name: scainer
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: scainer
+    main: ./cmd/scainer
+    binary: scainer
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ignore:
+      - goos: windows
+        goarch: arm64
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    files:
+      - README.md
+      - LICENSE
+      - policy.example.yaml
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+
+# Uncomment once your GitHub org and tap/bucket repos exist:
+# brews:
+#   - repository:
+#       owner: arifi99
+#       name: homebrew-tap
+#     directory: Formula
+#     homepage: https://github.com/arifi99/scainer
+#     description: One sensitive-data policy, enforced across AI coding agents
+#     license: Apache-2.0
+#     test: |
+#       system "#{bin}/scainer", "version"
+#
+# scoops:
+#   - repository:
+#       owner: arifi99
+#       name: scoop-bucket
+#     homepage: https://github.com/arifi99/scainer
+#     description: One sensitive-data policy, enforced across AI coding agents
+#     license: Apache-2.0

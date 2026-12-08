@@ -1,0 +1,32 @@
+name: Feature Request
+description: Suggest a new detector, agent adapter, or capability for scainer
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use Case
+      description: What problem are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: How should scainer behave?
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Component Area
+      options:
+        - Gateway (reverse proxy)
+        - Detectors / Engine
+        - Agent Adapter (Claude Code / Cursor / Codex / Other)
+        - MCP Proxy
+        - CLI / UX
+        - Documentation
+    validations:
+      required: false

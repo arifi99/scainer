@@ -1,0 +1,7 @@
+{
+  "hook_event_name": "beforeShellExecution",
+  "command": "echo SCAINER-CANARY-7731",
+  "sandbox": "enabled",
+  "tool_use_id": "tu_sh_1",
+  "workspace_roots": ["/workspace/project"]
+}

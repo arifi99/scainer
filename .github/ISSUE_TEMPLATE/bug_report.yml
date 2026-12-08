@@ -1,0 +1,39 @@
+name: Bug Report
+description: Report a bug in scainer (CLI, gateway, detectors, or agent adapters)
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please never paste real secrets, API keys, or proprietary code below.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `scainer ...`
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: scainer version
+      placeholder: "e.g. 0.1.0 (from `scainer version`)"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS & AI Coding Agent
+      placeholder: "e.g. macOS 15 arm64, Claude Code 1.x / Cursor 3.x"
+    validations:
+      required: true

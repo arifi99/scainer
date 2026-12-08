@@ -38,10 +38,17 @@ var Events = []string{
 	"beforeReadFile",
 	"beforeShellExecution",
 	"beforeMCPExecution",
+	"beforeTabFileRead", // Tab sends the whole file to the model (observed in lab, U8)
+	"preToolUse",        // generated with a Write|Delete matcher: self-protection for file tools
 }
+
+// preToolUseMatcher limits preToolUse to file-modifying tools. Shell and MCP
+// already have their own hooks; matching them here would scan twice.
+const preToolUseMatcher = "Write|Delete"
 
 type input struct {
 	HookEventName  string          `json:"hook_event_name"`
+	ToolName       string          `json:"tool_name"`
 	Prompt         string          `json:"prompt"`
 	FilePath       string          `json:"file_path"`
 	Content        string          `json:"content"`
@@ -78,23 +85,28 @@ func RunHook(in io.Reader, out, stderr io.Writer, eng *engine.Engine, blockedPat
 	}
 
 	var text string
-	var pathHit bool
+	var pathHit, tool bool
 	switch hi.HookEventName {
 	case "beforeSubmitPrompt":
 		text = hi.Prompt
-	case "beforeReadFile":
+	case "beforeReadFile", "beforeTabFileRead":
 		pathHit = paths.Match(hi.FilePath, hi.WorkspaceRoots)
 		text = hi.Content
 	case "beforeShellExecution":
-		text = hi.Command
-	case "beforeMCPExecution":
-		text = rawText(hi.ToolInput)
+		text, tool = hi.Command, true
+	case "beforeMCPExecution", "preToolUse":
+		text, tool = rawText(hi.ToolInput), true
 	default:
 		writeJSON(out, output{}) // event we do not handle
 		return ExitOK
 	}
 
-	res := eng.Scan(text)
+	var res engine.Result
+	if tool {
+		res = eng.ScanTool(text) // adds self-protection
+	} else {
+		res = eng.Scan(text)
+	}
 	ruleIDs := res.RuleIDs()
 	matches := len(res.Matches)
 	action := res.Action
@@ -141,8 +153,11 @@ func allow(event string) output {
 }
 
 func denyFor(event, userMsg, agentMsg string) output {
-	if event == "beforeSubmitPrompt" {
+	switch event {
+	case "beforeSubmitPrompt":
 		return output{Continue: boolPtr(false), UserMessage: userMsg}
+	case "beforeTabFileRead":
+		return output{Permission: "deny"} // docs list permission as the only output
 	}
 	return output{Permission: "deny", UserMessage: userMsg, AgentMessage: agentMsg}
 }
@@ -182,6 +197,7 @@ type HooksFile struct {
 type HookDef struct {
 	Command    string `json:"command"`
 	FailClosed bool   `json:"failClosed"`
+	Matcher    string `json:"matcher,omitempty"`
 }
 
 // GenerateHooks returns a hooks.json that runs hookCommand for every event in
@@ -197,7 +213,11 @@ type HookDef struct {
 func GenerateHooks(hookCommand string) HooksFile {
 	h := HooksFile{Version: 1, Hooks: map[string][]HookDef{}}
 	for _, e := range Events {
-		h.Hooks[e] = []HookDef{{Command: hookCommand, FailClosed: true}}
+		def := HookDef{Command: hookCommand, FailClosed: true}
+		if e == "preToolUse" {
+			def.Matcher = preToolUseMatcher
+		}
+		h.Hooks[e] = []HookDef{def}
 	}
 	return h
 }

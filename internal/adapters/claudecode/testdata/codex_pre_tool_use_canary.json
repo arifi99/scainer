@@ -1,0 +1,9 @@
+{
+  "session_id": "codex_sess_01",
+  "cwd": "/workspace/project",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "shell",
+  "tool_input": {
+    "command": "echo SCAINER-CANARY-7731"
+  }
+}

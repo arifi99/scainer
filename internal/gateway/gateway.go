@@ -1,13 +1,17 @@
 // Package gateway is a policy-enforcing reverse proxy for LLM APIs. Agents
 // that support a custom base URL point at it instead of the provider.
 //
-// Current scope: request-side scanning of the raw request body. Response
-// scanning and per-API message parsing are planned (see README).
+// Scope: structured per-API request and response parsing (Anthropic Messages,
+// OpenAI Chat Completions, OpenAI Responses), streaming SSE chunk-window
+// scanning, bounded gzip/deflate decompression, and fail-closed WebSocket
+// rejection.
 package gateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httputil"
@@ -23,8 +27,11 @@ import (
 
 const maxBodyBytes = 10 << 20 // 10 MiB
 
+type vaultCtxKey struct{}
+
 type route struct {
 	prefix string
+	format apiFormat
 	proxy  *httputil.ReverseProxy
 }
 
@@ -41,12 +48,17 @@ func New(p *policy.Policy, eng *engine.Engine, log *audit.Logger) (*Gateway, err
 		if err != nil {
 			return nil, err
 		}
+		format := detectFormat(rt.Prefix)
 		g.routes = append(g.routes, route{
 			prefix: rt.Prefix,
+			format: format,
 			proxy: &httputil.ReverseProxy{
 				Rewrite: func(pr *httputil.ProxyRequest) {
 					pr.SetURL(target)
 					pr.Out.Host = target.Host
+				},
+				ModifyResponse: func(resp *http.Response) error {
+					return g.modifyResponse(resp, format)
 				},
 				FlushInterval: -1, // stream SSE responses immediately
 			},
@@ -65,36 +77,61 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	rt := g.match(r.URL.Path)
 	if rt == nil {
-		writeError(w, http.StatusNotFound, "no_route", "no upstream configured for this path")
+		writeError(w, formatGeneric, http.StatusNotFound, "no_route", "no upstream configured for this path")
+		return
+	}
+
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
+		g.log.Log(audit.Event{
+			Surface: "gateway", Path: r.URL.Path, Action: policy.ActionBlock,
+			Enforced: true, Outcome: "blocked",
+			RuleIDs: []string{"websocket-disabled"}, Matches: 1,
+		})
+		writeError(w, rt.format, http.StatusNotImplemented, "websocket_not_supported",
+			"WebSocket transport is disabled by policy; use HTTPS/SSE fallback")
 		return
 	}
 
 	if r.Body != nil && r.Body != http.NoBody {
-		// Fail closed: a compressed body cannot be scanned.
-		if enc := r.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
-			writeError(w, http.StatusUnsupportedMediaType, "unscannable_body",
-				"Content-Encoding "+enc+" is not supported; send an uncompressed body")
-			return
-		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+		body, err := decodeBody(r, maxBodyBytes)
 		if err != nil {
-			writeError(w, http.StatusRequestEntityTooLarge, "body_too_large", "request body exceeds scan limit")
+			switch {
+			case errors.Is(err, errUnsupportedEncoding):
+				writeError(w, rt.format, http.StatusUnsupportedMediaType, "unscannable_body",
+					"Content-Encoding "+r.Header.Get("Content-Encoding")+" is not supported; send identity, gzip, or deflate")
+			case errors.Is(err, errInvalidCompressedBody):
+				writeError(w, rt.format, http.StatusBadRequest, "invalid_encoding", "request body could not be decompressed")
+			case errors.Is(err, errBodyTooLarge):
+				writeError(w, rt.format, http.StatusRequestEntityTooLarge, "body_too_large", "request body exceeds scan limit")
+			default:
+				writeError(w, rt.format, http.StatusBadRequest, "invalid_body", "request body could not be read")
+			}
 			return
 		}
-		_ = r.Body.Close()
+		r.Header.Del("Content-Encoding")
 
-		res := g.eng.Scan(string(body))
-		outcome := "allowed"
-		switch {
-		case res.Clean():
-			outcome = "clean"
-		case !res.Enforced:
-			outcome = "dry-run"
-		case res.Action == policy.ActionBlock:
-			outcome = "blocked"
-		case res.Action == policy.ActionRedact:
-			outcome = "redacted"
+		var (
+			vault     *engine.Vault
+			res       engine.Result
+			rewritten []byte
+		)
+		if g.eng.RedactionMode() == policy.RedactionPlaceholder {
+			vault = engine.NewVault()
 		}
+		if len(bytes.TrimSpace(body)) > 0 {
+			isJSON := rt.format != formatGeneric || strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json")
+			if isJSON {
+				res, rewritten, err = scanJSON(body, rt.format, g.eng, vault)
+				if err != nil {
+					writeError(w, rt.format, http.StatusBadRequest, "invalid_json", "request body is not valid JSON")
+					return
+				}
+			} else {
+				res = g.eng.ScanWithVault(string(body), vault)
+			}
+		}
+
+		outcome := resultOutcome(res)
 		if !res.Clean() {
 			g.log.Log(audit.Event{
 				Surface: "gateway", Path: r.URL.Path, Action: res.Action,
@@ -105,11 +142,19 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		switch outcome {
 		case "blocked":
-			writeError(w, http.StatusForbidden, "policy_violation",
+			writeError(w, rt.format, http.StatusForbidden, "policy_violation",
 				"Blocked by policy. Rules: "+strings.Join(res.RuleIDs(), ", ")+". Remove the sensitive content and retry.")
 			return
 		case "redacted":
-			body = []byte(res.Redacted)
+			if rewritten != nil {
+				body = rewritten
+			} else {
+				body = []byte(res.Redacted)
+			}
+		}
+
+		if g.eng.RestoreInResponse() && vault != nil && vault.Len() > 0 {
+			r = r.WithContext(context.WithValue(r.Context(), vaultCtxKey{}, vault))
 		}
 
 		r.Body = io.NopCloser(bytes.NewReader(body))
@@ -129,11 +174,41 @@ func (g *Gateway) match(path string) *route {
 	return nil
 }
 
-func writeError(w http.ResponseWriter, status int, typ, msg string) {
+func resultOutcome(res engine.Result) string {
+	switch {
+	case res.Clean():
+		return "clean"
+	case !res.Enforced:
+		return "dry-run"
+	case res.Action == policy.ActionBlock:
+		return "blocked"
+	case res.Action == policy.ActionRedact:
+		return "redacted"
+	default:
+		return "allowed"
+	}
+}
+
+func formatErrorJSON(format apiFormat, typ, msg string) []byte {
+	var payload map[string]any
+	switch format {
+	case formatOpenAIChat, formatOpenAIResponses:
+		payload = map[string]any{
+			"error": map[string]string{"message": msg, "type": typ, "code": typ},
+		}
+	default:
+		payload = map[string]any{
+			"type":  "error",
+			"error": map[string]string{"type": typ, "message": msg},
+		}
+	}
+	b, _ := json.Marshal(payload)
+	return b
+}
+
+func writeError(w http.ResponseWriter, format apiFormat, status int, typ, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"type":  "error",
-		"error": map[string]string{"type": typ, "message": msg},
-	})
+	_, _ = w.Write(formatErrorJSON(format, typ, msg))
+	_, _ = w.Write([]byte{'\n'})
 }

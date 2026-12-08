@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "beforeSubmitPrompt",
+  "prompt": "Explain how the gateway reverse proxy works.",
+  "composer_mode": "agent",
+  "attachments": [],
+  "transcript_path": null,
+  "user_email": "dev@example.com",
+  "workspace_roots": ["/workspace/project"]
+}

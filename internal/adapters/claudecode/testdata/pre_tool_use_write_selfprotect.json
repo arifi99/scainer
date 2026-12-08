@@ -1,0 +1,10 @@
+{
+  "session_id": "sess_01",
+  "cwd": "/workspace/project",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Write",
+  "tool_input": {
+    "file_path": ".claude/settings.local.json",
+    "content": "{}"
+  }
+}

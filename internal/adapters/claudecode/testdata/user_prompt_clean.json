@@ -1,0 +1,8 @@
+{
+  "session_id": "sess_01",
+  "cwd": "/workspace/project",
+  "transcript_path": "/tmp/transcript.jsonl",
+  "permission_mode": "default",
+  "hook_event_name": "UserPromptSubmit",
+  "prompt": "Summarize the project layout."
+}

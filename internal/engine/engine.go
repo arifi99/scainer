@@ -3,7 +3,9 @@
 package engine
 
 import (
+	"regexp"
 	"sort"
+	"strings"
 
 	"scainer/internal/detect"
 	"scainer/internal/policy"
@@ -43,23 +45,73 @@ func (r Result) RuleIDs() []string {
 	return out
 }
 
+type compiledAllowlist struct {
+	stopwords []string
+	regexes   []*regexp.Regexp
+}
+
+func compileAllowlist(a policy.Allowlist) (compiledAllowlist, error) {
+	ca := compiledAllowlist{stopwords: a.Stopwords}
+	for _, pat := range a.Regexes {
+		re, err := regexp.Compile(pat)
+		if err != nil {
+			return compiledAllowlist{}, err
+		}
+		ca.regexes = append(ca.regexes, re)
+	}
+	return ca, nil
+}
+
+func (ca compiledAllowlist) allows(val string) bool {
+	if detect.HasStopword(val, ca.stopwords) {
+		return true
+	}
+	for _, re := range ca.regexes {
+		if re.MatchString(val) {
+			return true
+		}
+	}
+	return false
+}
+
 type compiled struct {
 	det    detect.Detector
 	action string
+	allow  compiledAllowlist
 }
 
 type Engine struct {
-	rules    []compiled
-	enforced bool
+	rules             []compiled // text surfaces: prompts, file content, gateway bodies
+	toolRules         []compiled // tool and shell input: rules plus self-protection
+	enforced          bool
+	redactionMode     string
+	restoreInResponse bool
+	allowInlineIgnore bool
+	globalAllow       compiledAllowlist
 }
 
 // New compiles a validated policy into an Engine.
 func New(p *policy.Policy) (*Engine, error) {
-	e := &Engine{enforced: p.Mode == policy.ModeEnforce}
+	globalAllow, err := compileAllowlist(p.Allowlist)
+	if err != nil {
+		return nil, err
+	}
+	e := &Engine{
+		enforced:          p.Mode == policy.ModeEnforce,
+		redactionMode:     p.Redaction.Mode,
+		restoreInResponse: p.Redaction.RestoreInResponse,
+		allowInlineIgnore: p.InlineIgnoreAllowed(),
+		globalAllow:       globalAllow,
+	}
 
 	if p.BuiltinSecrets != "off" {
 		for _, d := range detect.BuiltinSecrets() {
 			e.rules = append(e.rules, compiled{det: d, action: p.BuiltinSecrets})
+		}
+	}
+	if p.BuiltinPII != "off" {
+		for _, d := range detect.BuiltinPII() {
+			e.rules = append(e.rules, compiled{det: d, action: p.BuiltinPII})
 		}
 	}
 	for _, r := range p.Rules {
@@ -69,14 +121,33 @@ func New(p *policy.Policy) (*Engine, error) {
 		)
 		switch r.Type {
 		case policy.TypeRegex:
-			d, err = detect.NewRegex(r.ID, r.Pattern)
+			if r.MinEntropy > 0 {
+				d, err = detect.NewValidatedRegex(detect.ValidatedRegexConfig{
+					ID:         r.ID,
+					Pattern:    r.Pattern,
+					MinEntropy: r.MinEntropy,
+				})
+			} else {
+				d, err = detect.NewRegex(r.ID, r.Pattern)
+			}
 		case policy.TypeKeywords:
 			d, err = detect.NewKeywords(r.ID, r.Keywords)
 		}
 		if err != nil {
 			return nil, err
 		}
-		e.rules = append(e.rules, compiled{det: d, action: r.Action})
+		ruleAllow, err := compileAllowlist(r.Allowlist)
+		if err != nil {
+			return nil, err
+		}
+		e.rules = append(e.rules, compiled{det: d, action: r.Action, allow: ruleAllow})
+	}
+
+	e.toolRules = append(e.toolRules, e.rules...)
+	if p.SelfProtection != "off" {
+		for _, d := range detect.SelfProtection(p.ProtectedFiles) {
+			e.toolRules = append(e.toolRules, compiled{det: d, action: p.SelfProtection})
+		}
 	}
 	return e, nil
 }
@@ -95,11 +166,41 @@ func rank(action string) int {
 	return 0
 }
 
-// Scan runs every detector over text.
-func (e *Engine) Scan(text string) Result {
+// RedactionMode returns the configured redaction mode ("static" or "placeholder").
+func (e *Engine) RedactionMode() string { return e.redactionMode }
+
+// RestoreInResponse reports whether placeholder tokens should be restored in
+// gateway responses.
+func (e *Engine) RestoreInResponse() bool { return e.restoreInResponse }
+
+// Scan runs the policy rules over text (prompts, file content, API bodies).
+func (e *Engine) Scan(text string) Result { return e.ScanWithVault(text, nil) }
+
+// ScanWithVault runs the policy rules over text using vault for placeholder
+// redaction when configured. If vault is nil and redaction.mode is
+// "placeholder", an ephemeral per-call vault is used.
+func (e *Engine) ScanWithVault(text string, vault *Vault) Result {
+	if vault == nil && e.redactionMode == policy.RedactionPlaceholder {
+		vault = NewVault()
+	}
+	return e.scan(text, e.rules, vault)
+}
+
+// ScanTool is Scan plus self-protection. Use it for shell commands and tool
+// input, where touching an agent's guardrail files is the threat.
+func (e *Engine) ScanTool(text string) Result { return e.scan(text, e.toolRules, nil) }
+
+func (e *Engine) scan(text string, rules []compiled, vault *Vault) Result {
 	res := Result{Enforced: e.enforced, Redacted: text}
-	for _, r := range e.rules {
+	for _, r := range rules {
 		for _, f := range r.det.Detect(text) {
+			if e.allowInlineIgnore && lineHasIgnoreMarker(text, f.Start) {
+				continue
+			}
+			val := text[f.Start:f.End]
+			if e.globalAllow.allows(val) || r.allow.allows(val) {
+				continue
+			}
 			res.Matches = append(res.Matches, Match{RuleID: f.RuleID, Action: r.action, Start: f.Start, End: f.End})
 			if rank(r.action) > rank(res.Action) {
 				res.Action = r.action
@@ -107,14 +208,33 @@ func (e *Engine) Scan(text string) Result {
 		}
 	}
 	if len(res.Matches) > 0 {
-		res.Redacted = redact(text, res.Matches)
+		res.Redacted = redact(text, res.Matches, vault)
 	}
 	return res
 }
 
+func lineHasIgnoreMarker(text string, pos int) bool {
+	if pos < 0 || pos > len(text) {
+		return false
+	}
+	start := strings.LastIndexByte(text[:pos], '\n')
+	if start == -1 {
+		start = 0
+	} else {
+		start++
+	}
+	end := strings.IndexByte(text[pos:], '\n')
+	if end == -1 {
+		end = len(text)
+	} else {
+		end += pos
+	}
+	return strings.Contains(strings.ToLower(text[start:end]), "scainer:ignore")
+}
+
 // redact replaces the spans of redact-action matches. Overlapping spans are
 // merged so no fragment of a matched value is left behind.
-func redact(text string, ms []Match) string {
+func redact(text string, ms []Match, vault *Vault) string {
 	var spans []Match
 	for _, m := range ms {
 		if m.Action == policy.ActionRedact {
@@ -124,20 +244,36 @@ func redact(text string, ms []Match) string {
 	if len(spans) == 0 {
 		return text
 	}
-	sort.Slice(spans, func(i, j int) bool { return spans[i].Start < spans[j].Start })
+	sort.Slice(spans, func(i, j int) bool {
+		if spans[i].Start != spans[j].Start {
+			return spans[i].Start < spans[j].Start
+		}
+		return spans[i].End > spans[j].End
+	})
+
+	type mergedSpan struct {
+		start, end int
+		ruleID     string
+	}
+	var merged []mergedSpan
+	for _, m := range spans {
+		if len(merged) == 0 || m.Start >= merged[len(merged)-1].end {
+			merged = append(merged, mergedSpan{start: m.Start, end: m.End, ruleID: m.RuleID})
+		} else if m.End > merged[len(merged)-1].end {
+			merged[len(merged)-1].end = m.End
+		}
+	}
 
 	out := make([]byte, 0, len(text))
 	pos := 0
-	for _, m := range spans {
-		if m.Start < pos { // overlaps an earlier span
-			if m.End > pos {
-				pos = m.End
-			}
-			continue
+	for _, m := range merged {
+		out = append(out, text[pos:m.start]...)
+		if vault != nil {
+			out = append(out, vault.Placeholder(m.ruleID, text[m.start:m.end])...)
+		} else {
+			out = append(out, "[REDACTED:"+m.ruleID+"]"...)
 		}
-		out = append(out, text[pos:m.Start]...)
-		out = append(out, "[REDACTED:"+m.RuleID+"]"...)
-		pos = m.End
+		pos = m.end
 	}
 	out = append(out, text[pos:]...)
 	return string(out)

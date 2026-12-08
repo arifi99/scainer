@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "preToolUse",
+  "tool_name": "Delete",
+  "tool_input": {
+    "path": ".cursor/hooks.json"
+  },
+  "tool_use_id": "tu_del_1",
+  "workspace_roots": ["/workspace/project"]
+}

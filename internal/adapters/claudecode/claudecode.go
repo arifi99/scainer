@@ -42,16 +42,23 @@ func RunHook(in io.Reader, stderr io.Writer, eng *engine.Engine, log *audit.Logg
 	}
 
 	var text string
+	var tool bool
 	switch hi.HookEventName {
 	case "UserPromptSubmit":
 		text = hi.Prompt
 	case "PreToolUse":
 		text = string(hi.ToolInput)
+		tool = true
 	default:
 		return ExitOK // event we do not handle
 	}
 
-	res := eng.Scan(text)
+	var res engine.Result
+	if tool {
+		res = eng.ScanTool(text) // adds self-protection
+	} else {
+		res = eng.Scan(text)
+	}
 	if res.Clean() {
 		return ExitOK
 	}

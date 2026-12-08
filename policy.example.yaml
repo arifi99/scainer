@@ -8,6 +8,25 @@ mode: dry-run
 # One of: off | log | warn | redact | block
 builtin_secrets: block
 
+# Action for local PII detectors (credit cards, SSNs, IBANs, emails, phones).
+# One of: off | log | warn | redact | block
+builtin_pii: off
+
+# Allow "scainer:ignore" comments to suppress findings on that line (default true).
+allow_inline_ignore: true
+
+# Global allowlist applied across all rules (stopwords and regexes).
+allowlist:
+  stopwords: []
+  regexes: []
+
+# Action for shell commands and tool calls that mention agent guardrail files
+# (.cursor/hooks.json, .claude/settings*.json, ~/.codex/config.toml, ...).
+# Prompts and file content are not affected. One of: off | log | warn | block
+self_protection: block
+# Extra path fragments to protect, for example this policy file.
+protected_files: []
+
 rules:
   - id: client-code-names
     type: keywords
@@ -26,6 +45,19 @@ blocked_paths:
   - "secrets/**"
   - "**/*.pem"
   - "**/*.key"
+
+# Redaction formatting:
+#   static:      replaces matches with [REDACTED:<rule-id>] (default)
+#   placeholder: replaces matches with deterministic SCAINER_REDACT_<RULE>_001 tokens
+redaction:
+  mode: static
+  restore_in_response: false
+
+# MCP governance (enforced by `scainer mcp-proxy`):
+mcp:
+  allowed_servers: []
+  blocked_servers: []
+  blocked_tools: []
 
 gateway:
   listen: "127.0.0.1:8787"

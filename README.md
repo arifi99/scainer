@@ -2,30 +2,51 @@
 
 One sensitive-data policy, enforced across AI coding agents.
 
-Status: early scaffold. Not production-ready, not security-audited.
+Status: `v0.1.0`-ready OSS CLI (not yet third-party security-audited).
 
 ## How it works
 
 ```
-policy.yaml ──► engine (detectors + actions) ──┬─► gateway   (proxy for LLM APIs)
-                                               ├─► hooks     (Claude Code)
-                                               └─► generators (agent-native config)
+policy.yaml ──► engine (detectors + vault) ──┬─► gateway    (Anthropic / OpenAI HTTP + SSE proxy)
+                                             ├─► mcp-proxy  (stdio + HTTP/SSE MCP proxy)
+                                             ├─► hooks      (Claude Code / Cursor / Codex)
+                                             └─► generators (init, gen, doctor, report)
 ```
 
-- **Policy**: one YAML file. Rules, actions (`log | warn | redact | block`), blocked file paths, gateway routes.
-- **Engine**: runs detectors, picks the strongest action, can produce a redacted copy.
-- **Gateway**: reverse proxy for Anthropic and OpenAI-style APIs. Scans request bodies, then blocks, redacts, or forwards. Streaming responses pass through.
-- **Claude Code adapter**: `UserPromptSubmit` and `PreToolUse` hooks, plus a generator for managed settings (deny rules, hooks, base URL).
-- **Audit**: JSONL, metadata only. Matched values are never logged.
+- **Policy ([policy.example.yaml](policy.example.yaml)):** One YAML file for rules, actions (`log | warn | redact | block`), `builtin_secrets`, `builtin_pii`, `redaction` (`static` or `placeholder` vault), `allowlist`, `mcp` server/tool governance, `blocked_paths`, `self_protection`, and `gateway.routes`.
+- **Detection Engine:** 22 Gitleaks-grade secret detectors, Shannon entropy & checksum validators (Luhn, IBAN Mod-97, SSA SSN), opt-in local PII, global/per-rule allowlists, inline `scainer:ignore` suppressions, and an ephemeral in-memory `SCAINER_REDACT_<RULE>_001` placeholder vault.
+- **LLM Gateway (`scainer serve`):** Reverse proxy with structured per-API JSON parsing for Anthropic Messages (`/v1/messages`), OpenAI Chat Completions (`/v1/chat/completions`), and OpenAI Responses (`/v1/responses`), `gzip`/`deflate` decompression with zip-bomb caps, streaming SSE chunk-window response scanning, optional placeholder re-hydration, and fail-closed WebSocket rejection.
+- **MCP Proxy (`scainer mcp-proxy`):** Bidirectional DLP proxy for stdio (`-- CMD`) and remote HTTP/SSE (`-upstream URL`) MCP servers — enforces server allow/deny lists and tool denylists, scans `tools/call` inputs and outputs, and wraps existing `.cursor/mcp.json` / `.mcp.json` configs via `scainer gen mcp`.
+- **CLI & Agent UX:** `scainer init` (auto-detects agents & creates starter `dry-run` config with `.bak` backups), `scainer doctor` (verifies policy, `failClosed` hooks, and gateway `/healthz`), `scainer report` (turns `scainer-audit.jsonl` into text, Markdown, JSON, or print-to-PDF HTML Shadow Risk Audit reports).
+- **Audit:** JSONL metadata only. Matched secret values are never logged.
+
+## Install
+
+```bash
+# From source (Go 1.23+)
+make build
+
+# Or download a pre-built binary from GitHub Releases, or use the installer:
+# curl -fsSL https://raw.githubusercontent.com/arifi99/scainer/main/scripts/install.sh | sh
+```
 
 ## Quick start
 
 ```bash
-make build
-./bin/scainer validate -policy policy.example.yaml
-echo "token ghp_$(printf 'a%.0s' {1..36})" | ./bin/scainer check -policy policy.example.yaml
-./bin/scainer gen claude -policy policy.example.yaml -gateway http://127.0.0.1:8787
-./bin/scainer serve -policy policy.example.yaml
+# 1. Auto-detect agents and initialize a dry-run policy + hooks
+scainer init
+
+# 2. Verify policy and hook integrity
+scainer doctor
+
+# 3. Start the LLM API gateway
+scainer serve -policy policy.yaml
+
+# 4. (Optional) Wrap existing stdio MCP servers in .cursor/mcp.json or .mcp.json
+scainer gen mcp -in .cursor/mcp.json -write
+
+# 5. Generate a 7-day Shadow Risk Audit report
+scainer report -days 7 -format html -out scainer-report.html
 ```
 
 Start in `mode: dry-run` to see what would be flagged, then switch to `enforce`.
@@ -34,47 +55,52 @@ Start in `mode: dry-run` to see what would be flagged, then switch to `enforce`.
 
 | Agent | Status | Notes |
 |---|---|---|
-| Claude Code | scaffolded | Gateway via `ANTHROPIC_BASE_URL`; hooks; deny rules. |
-| Codex | scaffolded | `gen codex -kind config|requirements`, `hook codex`. Gateway routing is advisory (requirements.toml cannot pin the base URL). Hook payload and ChatGPT-login behavior unverified. See docs/spikes/codex-cursor.md. |
-| Cursor | scaffolded | `gen cursor` (hooks.json, failClosed) and `hook cursor`: prompt, file read, shell, MCP. Gateway not supported (Cursor backend sees prompts first). cursor-agent CLI coverage undocumented. See docs/spikes/codex-cursor.md. |
+| Claude Code | supported | Gateway via `ANTHROPIC_BASE_URL`; `UserPromptSubmit` & `PreToolUse` hooks; deny rules; `gen claude`. |
+| Codex | scaffolded | `gen codex -kind config|requirements`, `hook codex`. Gateway routing is advisory (requirements.toml cannot pin the base URL). Hook payload and ChatGPT-login behavior unverified. See [docs/spikes/codex-cursor.md](docs/spikes/codex-cursor.md). |
+| Cursor | supported | `gen cursor` (`hooks.json`, `failClosed: true`) and `hook cursor`: prompt, file read, Tab file read, shell, MCP, and `preToolUse` (`Write|Delete`) for self-protection. Gateway not supported (Cursor backend sees prompts first). Lab-tested: prompt, read, shell, fail-closed. See [docs/test-results.md](docs/test-results.md). |
 
-Verify every agent's config format against current vendor docs before relying on it.
+Verify every agent's config format against current vendor docs before relying on it (see [docs/vendor-release-checklist.md](docs/vendor-release-checklist.md)).
 
 ## Known limits (be honest with users)
 
-- Gateway scans the **raw request body**, not parsed messages. Escaped content in JSON can evade regex rules. Next: per-API message parsing.
-- **No response scanning** yet.
-- Compressed request bodies are rejected (fail closed).
+- `br` and `zstd` request encodings are rejected fail-closed (`415`); `identity`, `gzip`, and `deflate` are supported.
 - Hooks cannot rewrite prompts, so `redact` acts as `block` in hooks. Codex hook support is assumed to mirror Claude Code and is untested; Codex pre-prompt hooks are not documented, so only tool calls are scanned there.
 - `Read(...)` deny rules do not stop a shell command from reading a file. Use sandboxing for that.
+- **Self-protection** (`self_protection`, default `block`) denies shell commands and tool calls that *mention* agent guardrail files. A determined local admin can still edit unmanaged files by hand; enterprise-managed/MDM hooks are the strong option (Phase 4).
+- **Shell output** is not scanned by any agent adapter: Cursor has no output hook (confirmed in lab, U10).
+- **Cursor Tab** hook runs on every completion request and is fail-closed; check editor latency before enabling by default.
 - Agents that cannot be pointed at the gateway bypass it. Pair with network-level controls.
-- Regex and keyword detection misses context-dependent secrets.
-
-## Roadmap
-
-1. Per-API request parsing (Anthropic Messages, OpenAI Chat/Responses).
-2. Embed the gitleaks rule set as detectors.
-3. Codex adapter, Cursor spike.
-4. Response-side scanning with chunk-window matching for SSE.
-5. MCP proxy (scan tool inputs and outputs).
-6. Context-aware detection (classifier or LLM-judge), PII (Presidio sidecar).
-7. Dashboard, SSO, MDM deployment guide.
+- Regex and entropy detection misses unstructured proprietary IP (semantic classifier planned in Phase 5).
 
 ## Layout
 
 ```
 cmd/scainer              CLI entrypoint
 internal/policy          policy schema, load, validate
-internal/detect          Detector interface, regex/keyword, builtin secrets
-internal/engine          apply policy to text
-internal/gateway         reverse proxy
-internal/adapters/...    per-agent adapters
-internal/audit           JSONL audit log
+internal/detect          Detector interface, Gitleaks-grade secrets, PII, entropy/checksums
+internal/engine          apply policy to text, allowlists, placeholder Vault
+internal/gateway         per-API reverse proxy (JSON + streaming SSE)
+internal/mcpproxy        bidirectional stdio & HTTP/SSE MCP proxy + config wrapper
+internal/adapters/...    per-agent adapters + golden contract tests
+internal/setup           scainer init & scainer doctor
+internal/report          Shadow Risk Audit aggregator & text/MD/HTML renderers
+internal/pathmatch       gitignore-style path matcher
+internal/audit           JSONL metadata-only audit log
 ```
 
 ## Development
 
 ```bash
 make test
+make test-race
+make bench
 make vet
+make lint
 ```
+
+## Roadmap, Security & License
+
+- **Roadmap:** [docs/roadmap/README.md](docs/roadmap/README.md)
+- **Security Policy:** [SECURITY.md](SECURITY.md)
+- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **License:** [Apache-2.0](LICENSE)

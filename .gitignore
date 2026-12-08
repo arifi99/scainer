@@ -5,3 +5,4 @@ policy.yaml
 .env.*
 .DS_Store
 claude-settings.json
+dist/

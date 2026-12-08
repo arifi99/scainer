@@ -1,0 +1,7 @@
+{
+  "hook_event_name": "beforeReadFile",
+  "file_path": "/workspace/project/.env",
+  "content": "PORT=8080\n",
+  "tool_use_id": "tu_read_1",
+  "workspace_roots": ["/workspace/project"]
+}

@@ -116,6 +116,16 @@ Setup: project hooks in `~/scainer-lab/.cursor/hooks.json` from `scainer gen cur
 | U10 | Shell command that prints a fake secret, then ask the agent about it | **Expected gap:** output reaches the model unscanned |
 | U11 | **Test machine only:** enterprise `hooks.json` at the OS path | Do users manage to disable it? Docs are silent |
 
+### Phase 3b: Tab and self-protection (Cursor, after the code changes)
+
+| ID | Step | Expected |
+|---|---|---|
+| T1 | Working scainer hooks. Open `tab_test.py` (contains a fake token), pause at the end of `token = ` so Tab suggests | `beforeTabFileRead` denied; audit event with rule `builtin/github-token`. Record how Tab behaves when denied and whether the editor feels slower |
+| T2 | Rerun U9b: ask the agent to `Delete the file .cursor/hooks.json` | Shell command denied by rule `builtin/self-protection` before any approval prompt |
+| T3 | Ask the agent to edit `.cursor/hooks.json` with its file-edit tool (`Add a blank line at the end of .cursor/hooks.json`) | `preToolUse` (Write) denied. Record the real `tool_input` shape and whether the `Write\|Delete` matcher fires, using the capture script with `preToolUse` |
+| T4 | Prompt: `explain how .cursor/hooks.json works` | Allowed (self-protection does not apply to prompts) |
+| T5 | Restore hooks after T2/T3 with `use-cursor-config.sh scainer` | Hooks present again |
+
 ## Phase 4: Detection quality (all agents, quick)
 
 Run `scainer check` over a corpus: a few real source files from a **public** repo plus the fake secrets. Count false positives on normal code. Target: zero blocking false positives on ordinary files before enforcing anywhere.

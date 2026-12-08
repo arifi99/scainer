@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "beforeSubmitPrompt",
+  "prompt": "Here is the key: SCAINER-CANARY-7731",
+  "composer_mode": "agent",
+  "attachments": [],
+  "transcript_path": null,
+  "user_email": "dev@example.com",
+  "workspace_roots": ["/workspace/project"]
+}
