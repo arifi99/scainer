@@ -2,10 +2,6 @@ version: 2
 
 project_name: scainer
 
-before:
-  hooks:
-    - go mod tidy
-
 builds:
   - id: scainer
     main: ./cmd/scainer
