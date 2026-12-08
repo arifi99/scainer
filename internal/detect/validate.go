@@ -80,7 +80,7 @@ func ValidIBAN(s string) bool {
 		if c >= 'a' && c <= 'z' {
 			c = c - 'a' + 'A'
 		}
-		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+		if (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
 			return false
 		}
 		clean = append(clean, c)
