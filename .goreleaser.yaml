@@ -38,6 +38,9 @@ checksum:
   name_template: "checksums.txt"
   algorithm: sha256
 
+release:
+  mode: replace
+
 changelog:
   sort: asc
   filters:

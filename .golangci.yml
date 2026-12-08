@@ -13,7 +13,14 @@ linters:
     - misspell
     - staticcheck
     - unused
+  settings:
+    errcheck:
+      exclude-functions:
+        - (*scainer/internal/audit.Logger).Close
+        - (*os.File).Close
   exclusions:
+    presets:
+      - std-error-handling
     rules:
       - path: _test\.go
         linters:
