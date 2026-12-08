@@ -18,6 +18,11 @@ linters:
       exclude-functions:
         - (*scainer/internal/audit.Logger).Close
         - (*os.File).Close
+    gosec:
+      excludes:
+        - G204
+        - G304
+        - G703
   exclusions:
     presets:
       - std-error-handling

@@ -251,7 +251,7 @@ func cmdReport(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	var out io.Writer = stdout
+	out := stdout
 	if *outPath != "" {
 		f, err := os.Create(*outPath)
 		if err != nil {
