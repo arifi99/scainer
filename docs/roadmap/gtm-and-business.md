@@ -53,6 +53,7 @@ A strict, transparent boundary prevents the free tier from cannibalizing enterpr
 ## 4. Go-To-Market Playbook
 
 ### A. Open-Source Launch & Developer Distribution (Phase 0–2)
+- [x] **Landing Page (`site/`):** Built Hallmark Cobalt static landing page ready for Vercel / GitHub Pages deployment.
 - [ ] **GitHub & Launch Posts:** Publish a crisp "Show HN", `r/netsec`, `r/devops`, and `r/ClaudeAI` / Cursor community post with a 60-second demo GIF showing `scainer` catching a `.env` read + MCP DB secret leak.
 - [ ] **High-Intent Technical Content:** Write 3–5 deep-dive blog posts backed by real lab data (e.g., *"Why LLM HTTP Proxies Miss Cursor Tab and MCP Leaks — And How to Fix It"*).
 - [ ] **Security Newsletter & Podcast Outreach:** Pitch `tl;dr sec`, `CloudSecList`, and AppSec communities.
