@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 
@@ -157,7 +156,7 @@ func BenchmarkEngineScan12KBWithSecret(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		if r := e.Scan(doc); r.Clean() {
-			b.Fatal(fmt.Sprintf("expected secret match"))
+			b.Fatal("expected secret match")
 		}
 	}
 }

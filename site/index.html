@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>scainer: Sensitive-data policy for AI coding agents</title>
+  <meta name="description" content="Enforce one sensitive-data policy across Claude Code, Cursor, Codex, and MCP servers from a single Go binary.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Mono:wght@400;500&family=Host+Grotesk:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <a class="visually-hidden skip-link" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top">scainer</a>
+      <nav aria-label="Primary">
+        <ul class="nav-links">
+          <li><a href="#top">Inspector</a></li>
+          <li><a href="#diff">Policy diff</a></li>
+          <li><a href="#coverage">Coverage</a></li>
+          <li><a href="#editions">Editions</a></li>
+        </ul>
+      </nav>
+      <a class="btn btn--sm" href="https://github.com/arifi99/scainer">GitHub</a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section id="top" class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <h1>One policy across every coding agent.</h1>
+          <p class="lead">Scan prompts, files, MCP tools, and LLM streams from one binary.</p>
+          <div class="hero-actions">
+            <a class="btn btn--primary" href="https://github.com/arifi99/scainer/releases/tag/v0.1.2">Download v0.1.2</a>
+            <a class="btn" href="#install">Run 7-day dry-run</a>
+          </div>
+          <div class="cmd-row">
+            <code id="hero-cmd" class="measured">scainer init &amp;&amp; scainer doctor</code>
+            <button type="button" class="btn btn--sm copy-btn" data-copy-target="hero-cmd" aria-label="Copy quickstart command">Copy</button>
+          </div>
+        </div>
+
+        <div class="panel inspector">
+          <div class="panel-head">
+            <span class="panel-title">Live policy inspector</span>
+            <span class="measured panel-meta">policy.yaml, enforce</span>
+          </div>
+
+          <div class="tabstrip" role="tablist" aria-label="Enforcement surfaces">
+            <button type="button" role="tab" id="tab-gateway" aria-selected="true" tabindex="0">Gateway</button>
+            <button type="button" role="tab" id="tab-mcp" aria-selected="false" tabindex="-1">MCP Proxy</button>
+            <button type="button" role="tab" id="tab-cursor" aria-selected="false" tabindex="-1">Cursor</button>
+            <button type="button" role="tab" id="tab-claude" aria-selected="false" tabindex="-1">Claude Code</button>
+          </div>
+
+          <div role="tabpanel" id="panel-gateway" aria-labelledby="tab-gateway" tabindex="0">
+            <div class="inspector-body">
+              <table class="trace-table">
+                <thead>
+                  <tr>
+                    <th>Field</th>
+                    <th>Payload</th>
+                    <th>Verdict</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Route</td>
+                    <td class="measured">/v1/messages (Anthropic)</td>
+                    <td class="measured cool-text">parsed JSON</td>
+                  </tr>
+                  <tr class="row-bad">
+                    <td>Token</td>
+                    <td class="measured"><del>ghp_9fK2mP8xL4vR7nT1wZ5yB3c6</del></td>
+                    <td class="measured bad-text">403 blocked</td>
+                  </tr>
+                  <tr class="row-ok">
+                    <td>Client</td>
+                    <td class="measured"><code>SCAINER_REDACT_CLIENT_001</code></td>
+                    <td class="measured ok-text">forwarded</td>
+                  </tr>
+                  <tr>
+                    <td>Stream</td>
+                    <td class="measured">text/event-stream (256 B window)</td>
+                    <td class="measured cool-text">clean</td>
+                  </tr>
+                </tbody>
+              </table>
+              <div class="meta-strip">
+                <div>
+                  <span class="meta-label">Rule</span>
+                  <span class="measured">builtin/github-token</span>
+                </div>
+                <div>
+                  <span class="meta-label">Scan latency</span>
+                  <span class="measured cool-text">2.7 ms</span>
+                </div>
+                <div>
+                  <span class="meta-label">Audit log</span>
+                  <span class="measured">0 secrets recorded</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div role="tabpanel" id="panel-mcp" aria-labelledby="tab-mcp" hidden="until-found">
+            <div class="inspector-body">
+              <table class="trace-table">
+                <thead>
+                  <tr>
+                    <th>Field</th>
+                    <th>Payload</th>
+                    <th>Verdict</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Server</td>
+                    <td class="measured">postgres (stdio mcp-proxy)</td>
+                    <td class="measured cool-text">allowed</td>
+                  </tr>
+                  <tr class="row-ok">
+                    <td>Input</td>
+                    <td class="measured">query_customer: SCAINER_REDACT_CLIENT_001</td>
+                    <td class="measured ok-text">redacted</td>
+                  </tr>
+                  <tr class="row-bad">
+                    <td>Output</td>
+                    <td class="measured"><del>sk_live_51H8xYz9AbCdEfGhIjKl</del></td>
+                    <td class="measured bad-text">-32002 blocked</td>
+                  </tr>
+                  <tr>
+                    <td>Config</td>
+                    <td class="measured">scainer gen mcp -in .cursor/mcp.json</td>
+                    <td class="measured cool-text">idempotent</td>
+                  </tr>
+                </tbody>
+              </table>
+              <div class="meta-strip">
+                <div>
+                  <span class="meta-label">Rule</span>
+                  <span class="measured">builtin/stripe-secret-key</span>
+                </div>
+                <div>
+                  <span class="meta-label">Direction</span>
+                  <span class="measured cool-text">bidirectional</span>
+                </div>
+                <div>
+                  <span class="meta-label">Audit log</span>
+                  <span class="measured">0 secrets recorded</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div role="tabpanel" id="panel-cursor" aria-labelledby="tab-cursor" hidden="until-found">
+            <div class="inspector-body">
+              <table class="trace-table">
+                <thead>
+                  <tr>
+                    <th>Event</th>
+                    <th>Target</th>
+                    <th>Verdict</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr class="row-bad">
+                    <td>beforeReadFile</td>
+                    <td class="measured"><del>/workspace/.env</del></td>
+                    <td class="measured bad-text">permission deny</td>
+                  </tr>
+                  <tr class="row-bad">
+                    <td>beforeTabFileRead</td>
+                    <td class="measured"><del><code>AKIAIOSFODNN7EXAMPLE</code></del></td>
+                    <td class="measured bad-text">permission deny</td>
+                  </tr>
+                  <tr>
+                    <td>preToolUse</td>
+                    <td class="measured">Delete .cursor/hooks.json</td>
+                    <td class="measured bad-text">self-protection</td>
+                  </tr>
+                  <tr class="row-ok">
+                    <td>beforeSubmitPrompt</td>
+                    <td class="measured">Explain gateway routing</td>
+                    <td class="measured ok-text">continue true</td>
+                  </tr>
+                </tbody>
+              </table>
+              <div class="meta-strip">
+                <div>
+                  <span class="meta-label">Failure mode</span>
+                  <span class="measured">failClosed: true</span>
+                </div>
+                <div>
+                  <span class="meta-label">Hook latency</span>
+                  <span class="measured cool-text">3.3 ms</span>
+                </div>
+                <div>
+                  <span class="meta-label">Audit log</span>
+                  <span class="measured">0 secrets recorded</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div role="tabpanel" id="panel-claude" aria-labelledby="tab-claude" hidden="until-found">
+            <div class="inspector-body">
+              <table class="trace-table">
+                <thead>
+                  <tr>
+                    <th>Hook</th>
+                    <th>Input</th>
+                    <th>Verdict</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr class="row-ok">
+                    <td>UserPromptSubmit</td>
+                    <td class="measured">Refactor parser tests</td>
+                    <td class="measured ok-text">exit 0</td>
+                  </tr>
+                  <tr class="row-bad">
+                    <td>PreToolUse (Bash)</td>
+                    <td class="measured"><del><code>curl -H 'Bearer AIzaSyA…'</code></del></td>
+                    <td class="measured bad-text">exit 2 blocked</td>
+                  </tr>
+                  <tr class="row-bad">
+                    <td>PreToolUse (Write)</td>
+                    <td class="measured"><del>.claude/settings.local.json</del></td>
+                    <td class="measured bad-text">self-protection</td>
+                  </tr>
+                  <tr>
+                    <td>permissions.deny</td>
+                    <td class="measured">Read(./.env), Read(./secrets/**)</td>
+                    <td class="measured cool-text">enforced</td>
+                  </tr>
+                </tbody>
+              </table>
+              <div class="meta-strip">
+                <div>
+                  <span class="meta-label">Settings</span>
+                  <span class="measured">.claude/settings.local.json</span>
+                </div>
+                <div>
+                  <span class="meta-label">Gateway env</span>
+                  <code class="measured cool-text">ANTHROPIC_BASE_URL</code>
+                </div>
+                <div>
+                  <span class="meta-label">Audit log</span>
+                  <span class="measured">0 secrets recorded</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="diff" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>What changes before the model sees it</h2>
+          <p class="lead">Reversible placeholders keep code valid while audit logs keep rule IDs only.</p>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <span class="panel-title">Request and audit trail</span>
+            <span class="measured panel-meta">redaction.mode: placeholder</span>
+          </div>
+
+          <div class="diff-grid">
+            <div class="diff-col diff-col--head">Before scan</div>
+            <div class="diff-col diff-col--head">After scainer</div>
+
+            <div class="diff-cell diff-bad"><span class="gutter-mark">-</span><code class="measured">"account": "Acme Corp"</code></div>
+            <div class="diff-cell diff-ok"><span class="gutter-mark">+</span><code class="measured">"account": "SCAINER_REDACT_CLIENT_001"</code></div>
+
+            <div class="diff-cell diff-bad"><span class="gutter-mark">-</span><code class="measured">"db_uri": "postgres://admin:pass@prod:5432"</code></div>
+            <div class="diff-cell diff-ok"><span class="gutter-mark">+</span><code class="measured">"status": 403 policy_violation (blocked)</code></div>
+          </div>
+
+          <div class="audit-foot">
+            <span class="meta-label">scainer-audit.jsonl</span>
+            <code class="measured">{"surface":"gateway","path":"/v1/messages","action":"block","outcome":"blocked","rule_ids":["builtin/url-credentials"],"matches":1}</code>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="coverage" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Measured before blocking</h2>
+          <p class="lead">Start in dry-run for seven days, tune allowlists, then enforce.</p>
+        </div>
+
+        <div class="readings-panel">
+          <div class="reading-card">
+            <div class="reading num">2.7 ms</div>
+            <p class="reading-label">15 KB Anthropic JSON gateway scan</p>
+          </div>
+          <div class="reading-card">
+            <div class="reading num">22</div>
+            <p class="reading-label">Gitleaks-grade secret rules plus PII</p>
+          </div>
+          <div class="reading-card">
+            <div class="reading num">0</div>
+            <p class="reading-label">Matched secret values logged to disk</p>
+          </div>
+        </div>
+
+        <div class="panel coverage-panel">
+          <table class="trace-table">
+            <thead>
+              <tr>
+                <th>Surface</th>
+                <th>What scainer enforces</th>
+                <th>Transport</th>
+                <th>Command</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Claude Code</td>
+                <td>Prompts, PreToolUse, read deny rules</td>
+                <td>Base URL + hooks</td>
+                <td class="measured">scainer hook claude</td>
+              </tr>
+              <tr class="row-cool">
+                <td>MCP Servers</td>
+                <td>Server allowlist, tool denylist, input and output scan</td>
+                <td>Stdio + HTTP/SSE</td>
+                <td class="measured">scainer mcp-proxy</td>
+              </tr>
+              <tr>
+                <td>Cursor</td>
+                <td>Prompt, read, Tab completion, shell, MCP, Write/Delete</td>
+                <td>Fail-closed hooks</td>
+                <td class="measured">scainer hook cursor</td>
+              </tr>
+              <tr>
+                <td>Codex</td>
+                <td>Tool calls, config and requirements TOML, HTTPS fallback</td>
+                <td>Config + hooks</td>
+                <td class="measured">scainer gen codex</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="editions" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Open-core from laptop to fleet</h2>
+          <p class="lead">The CLI, detectors, gateway, and MCP proxy are Apache 2.0.</p>
+        </div>
+
+        <div class="panel">
+          <table class="trace-table">
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th>Open Source (v0.1.2)</th>
+                <th>Enterprise Control Plane (Roadmap)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Local policy.yaml, gateway, hooks, MCP proxy</td>
+                <td class="measured ok-text">Included</td>
+                <td class="measured ok-text">Included</td>
+              </tr>
+              <tr>
+                <td>22 secret rules, PII, allowlists, placeholder vault</td>
+                <td class="measured ok-text">Included</td>
+                <td class="measured ok-text">Included</td>
+              </tr>
+              <tr>
+                <td>scainer init, doctor, and Shadow Risk Report</td>
+                <td class="measured ok-text">Included</td>
+                <td class="measured ok-text">Included</td>
+              </tr>
+              <tr class="row-cool">
+                <td>Signed fleet policy sync and staged rollouts</td>
+                <td class="measured">Manual</td>
+                <td class="measured cool-text">Daemon + web studio</td>
+              </tr>
+              <tr>
+                <td>SAML/OIDC SSO, SCIM, SIEM streaming, MDM</td>
+                <td class="measured">Manual</td>
+                <td class="measured cool-text">Okta, Entra, Splunk, Jamf</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="section close-band">
+      <div class="container close-grid">
+        <div class="close-copy">
+          <h2>Run a 7-day dry-run audit</h2>
+          <p class="lead">Initialize hooks with .bak backups and verify every check before enforcing.</p>
+          <div class="hero-actions">
+            <a class="btn btn--primary" href="https://github.com/arifi99/scainer/releases/tag/v0.1.2">Download v0.1.2</a>
+            <a class="btn" href="https://github.com/arifi99/scainer">View source</a>
+          </div>
+          <div class="cmd-row cmd-row--wide">
+            <code id="close-cmd" class="measured">curl -fsSL https://raw.githubusercontent.com/arifi99/scainer/main/scripts/install.sh | sh</code>
+            <button type="button" class="btn btn--sm copy-btn" data-copy-target="close-cmd" aria-label="Copy install script command">Copy</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <span class="panel-title">scainer doctor</span>
+            <span class="measured ok-text">exit 0</span>
+          </div>
+          <pre class="code-block measured"><code>[PASS] policy           valid (mode=dry-run, builtin_secrets=block, rules=2)
+[PASS] cursor-hooks     all 6 events configured with failClosed=true
+[PASS] claude-settings  .claude/settings.local.json has UserPromptSubmit + PreToolUse
+[PASS] gateway          http://127.0.0.1:8787/healthz is healthy
+[PASS] audit-log        scainer-audit.jsonl</code></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="mast-footer">
+    <div class="container mast-inner">
+      <div class="mast-wordmark">scainer</div>
+      <ul class="mast-links">
+        <li><a href="https://github.com/arifi99/scainer">GitHub</a></li>
+        <li><a href="https://github.com/arifi99/scainer/releases">Releases</a></li>
+        <li><a href="https://github.com/arifi99/scainer/blob/main/SECURITY.md">Security</a></li>
+        <li><a href="https://github.com/arifi99/scainer/blob/main/docs/roadmap/README.md">Roadmap</a></li>
+        <li><a href="https://github.com/arifi99/scainer/blob/main/LICENSE">Apache 2.0</a></li>
+      </ul>
+    </div>
+  </footer>
+</body>
+</html>

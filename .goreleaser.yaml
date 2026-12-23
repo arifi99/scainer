@@ -2,10 +2,6 @@ version: 2
 
 project_name: scainer
 
-before:
-  hooks:
-    - go mod tidy
-
 builds:
   - id: scainer
     main: ./cmd/scainer
@@ -41,6 +37,9 @@ archives:
 checksum:
   name_template: "checksums.txt"
   algorithm: sha256
+
+release:
+  mode: replace
 
 changelog:
   sort: asc

@@ -132,7 +132,7 @@ func RunInit(opts InitOptions) (*InitResult, error) {
 	res := &InitResult{PolicyPath: polPath}
 
 	if _, err := os.Stat(polPath); os.IsNotExist(err) || opts.Force {
-		if err := os.MkdirAll(filepath.Dir(polPath), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(polPath), 0o750); err != nil {
 			return nil, fmt.Errorf("init: mkdir policy dir: %w", err)
 		}
 		content := fmt.Sprintf(starterPolicyTemplate, opts.Mode)
@@ -230,7 +230,7 @@ func marshalIndented(v any) ([]byte, error) {
 }
 
 func writeWithBackup(path string, data []byte) (bool, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return false, err
 	}
 	backedUp := false
