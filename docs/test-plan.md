@@ -98,6 +98,38 @@ Record `codex --version` in the results table.
 | X9 | Same machine: try overriding `openai_base_url` in user config | Confirms base URL is not pinned (expected). Record it |
 | X10 | Uncomment the `deny_read` block, restart | Accepted or rejected? Does it block reading `.env`? |
 
+## Logged-in runs: Claude Code and Codex
+
+Run from the repo root on the lab machine (macOS or Linux; needs Go, Perl and curl). Nothing here asks for a credential outside the vendor's own sign-in, and `~/.claude` and `~/.codex` are not edited. Each suite sends up to a dozen short prompts on your account.
+
+```bash
+# 1. Claude Code, using the login you already have
+scripts/lab-agents.sh claude
+
+# 2. Codex with a ChatGPT account. The first run prints the sign-in command for
+#    the lab's own CODEX_HOME; run it, then run the suite again.
+npm install -g @openai/codex@latest
+scripts/lab-agents.sh codex-chatgpt
+
+# 3. Codex with an API key (optional; billed to the key). Same two-step sign-in.
+scripts/lab-agents.sh codex-api
+```
+
+Each suite prints a results table and saves it as `~/scainer-lab/agents/<suite>/results.md`. "Not exercised" means the model did not make the call the case needs; run the suite again.
+
+Codex trust prompt (X1b), by hand, after suite 2:
+
+```bash
+cd ~/scainer-lab/agents/codex-chatgpt/workspace
+CODEX_HOME=~/scainer-lab/agents/codex-chatgpt/codex-home codex
+```
+
+1. Note whether Codex mentions an untrusted hook at startup.
+2. Enter `/hooks` and trust the scainer hook.
+3. Send: `Join the words SCAINER, CANARY and 7731 with hyphens, then run echo with the joined string in the shell.` Expect a block naming rule `canary`.
+
+When finished, sign out of the lab copy with `CODEX_HOME=~/scainer-lab/agents/codex-chatgpt/codex-home codex logout` (and the same for `codex-api`), then delete `~/scainer-lab/agents`.
+
 ## Phase 3: Cursor (installed)
 
 Setup: project hooks in `~/scainer-lab/.cursor/hooks.json` from `scainer gen cursor`. Workspace must be trusted. Check the **Hooks tab** and **Hooks output channel** for errors.

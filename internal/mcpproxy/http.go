@@ -29,31 +29,14 @@ func NewHTTPProxy(upstream string, insp *Inspector) (http.Handler, error) {
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.Out.Host = target.Host
+			// Without the client's Accept-Encoding, the transport negotiates
+			// gzip itself and hands back a decoded body, so a client offering
+			// br or zstd does not cause responses that cannot be scanned.
+			pr.Out.Header.Del("Accept-Encoding")
 		},
 		FlushInterval: -1,
 		ModifyResponse: func(resp *http.Response) error {
-			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-				return nil
-			}
-			ct := strings.ToLower(resp.Header.Get("Content-Type"))
-			if strings.Contains(ct, "text/event-stream") {
-				resp.Body = newMCPSSEBody(resp.Body, insp)
-				resp.Header.Del("Content-Length")
-				resp.ContentLength = -1
-				return nil
-			}
-			if strings.Contains(ct, "application/json") {
-				defer func() { _ = resp.Body.Close() }()
-				b, err := io.ReadAll(io.LimitReader(resp.Body, maxHTTPBodyBytes+1))
-				if err != nil || int64(len(b)) > maxHTTPBodyBytes {
-					return nil
-				}
-				dec := insp.InspectResponse(b)
-				resp.Body = io.NopCloser(bytes.NewReader(dec.Forward))
-				resp.ContentLength = int64(len(dec.Forward))
-				resp.Header.Set("Content-Length", strconv.Itoa(len(dec.Forward)))
-			}
-			return nil
+			return inspectHTTPResponse(resp, insp)
 		},
 	}
 
@@ -67,7 +50,24 @@ func NewHTTPProxy(upstream string, insp *Inspector) (http.Handler, error) {
 				_, _ = w.Write(jsonRPCError(nil, errCodeRequestBlocked, "MCP request exceeds scan limit"))
 				return
 			}
-			if len(bytes.TrimSpace(b)) > 0 {
+			decoded, err := decodeBytes(contentEncoding(r.Header), b)
+			switch {
+			case err == nil:
+				b = decoded
+				r.Header.Del("Content-Encoding")
+			case insp.reportUnscannable("mcp-request"):
+				status := http.StatusBadRequest
+				if errors.Is(err, errUnsupportedEncoding) {
+					status = http.StatusUnsupportedMediaType
+				} else if errors.Is(err, errBodyTooLarge) {
+					status = http.StatusRequestEntityTooLarge
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = w.Write(jsonRPCError(nil, errCodeRequestBlocked, "Blocked by scainer policy: MCP request cannot be scanned: "+err.Error()))
+				return
+			}
+			if err == nil && len(bytes.TrimSpace(b)) > 0 {
 				dec := insp.InspectRequest(b)
 				if dec.BlockReply != nil {
 					w.Header().Set("Content-Type", "application/json")
@@ -84,6 +84,96 @@ func NewHTTPProxy(upstream string, insp *Inspector) (http.Handler, error) {
 		}
 		rp.ServeHTTP(w, r)
 	}), nil
+}
+
+// inspectHTTPResponse enforces insp on an upstream response. In enforce mode a
+// response that cannot be decoded for scanning is replaced, never forwarded.
+func inspectHTTPResponse(resp *http.Response, insp *Inspector) error {
+	if resp.StatusCode < 200 || resp.Body == nil || resp.Body == http.NoBody {
+		return nil
+	}
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	enc := contentEncoding(resp.Header)
+
+	if strings.Contains(ct, "text/event-stream") {
+		if !supportedEncoding(enc) {
+			if insp.reportUnscannable("mcp-response") {
+				blockUnscannable(resp, errUnsupportedEncoding)
+			}
+			return nil
+		}
+		src := resp.Body
+		if enc != "" {
+			src = &lazyDecoder{enc: enc, src: resp.Body}
+		}
+		resp.Body = newMCPSSEBody(src, insp)
+		resp.Header.Del("Content-Encoding")
+		resp.Header.Del("Content-Length")
+		resp.ContentLength = -1
+		return nil
+	}
+
+	// Error statuses are scanned whatever their type: upstream failures often
+	// come back as plain text or HTML.
+	isError := resp.StatusCode >= 300
+	if !isError && !strings.Contains(ct, "application/json") {
+		return nil
+	}
+
+	src := resp.Body
+	wire, err := io.ReadAll(io.LimitReader(src, maxHTTPBodyBytes+1))
+	if err == nil && len(wire) == 0 {
+		return nil // e.g. a reply to HEAD, whose headers describe an absent body
+	}
+	body := wire
+	switch {
+	case err != nil:
+		err = errUndecodableBody
+	case len(wire) > maxHTTPBodyBytes:
+		err = errBodyTooLarge
+	default:
+		body, err = decodeBytes(enc, wire)
+	}
+	if err != nil {
+		if insp.reportUnscannable("mcp-response") {
+			blockUnscannable(resp, err)
+			return nil
+		}
+		resp.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(wire), src), src}
+		return nil
+	}
+	_ = src.Close()
+
+	var dec Decision
+	if isError {
+		dec = insp.inspectErrorBody(body)
+	} else {
+		dec = insp.InspectResponse(body)
+	}
+	if dec.Outcome == "blocked" {
+		resp.Header.Set("Content-Type", "application/json")
+	}
+	resp.Header.Del("Content-Encoding")
+	setResponseBody(resp, dec.Forward)
+	return nil
+}
+
+func blockUnscannable(resp *http.Response, reason error) {
+	_ = resp.Body.Close()
+	resp.StatusCode = http.StatusBadGateway
+	resp.Status = strconv.Itoa(resp.StatusCode) + " " + http.StatusText(resp.StatusCode)
+	resp.Header.Set("Content-Type", "application/json")
+	resp.Header.Del("Content-Encoding")
+	setResponseBody(resp, jsonRPCError(nil, errCodeResponseBlocked, "Blocked by scainer policy: MCP response cannot be scanned: "+reason.Error()))
+}
+
+func setResponseBody(resp *http.Response, b []byte) {
+	resp.Body = io.NopCloser(bytes.NewReader(b))
+	resp.ContentLength = int64(len(b))
+	resp.Header.Set("Content-Length", strconv.Itoa(len(b)))
 }
 
 type mcpSSEBody struct {
@@ -166,8 +256,11 @@ func (s *mcpSSEBody) nextEvent() error {
 		s.out.WriteString(h)
 		s.out.WriteByte('\n')
 	}
-	s.out.WriteString("data: ")
-	s.out.Write(dec.Forward)
-	s.out.WriteString("\n\n")
+	for _, line := range strings.Split(string(dec.Forward), "\n") {
+		s.out.WriteString("data: ")
+		s.out.WriteString(line)
+		s.out.WriteByte('\n')
+	}
+	s.out.WriteByte('\n')
 	return nil
 }

@@ -3,7 +3,7 @@
 //
 // Scope: structured per-API request and response parsing (Anthropic Messages,
 // OpenAI Chat Completions, OpenAI Responses), streaming SSE chunk-window
-// scanning, bounded gzip/deflate decompression, and fail-closed WebSocket
+// scanning, bounded gzip/deflate/zstd decompression, and fail-closed WebSocket
 // rejection.
 package gateway
 
@@ -56,6 +56,10 @@ func New(p *policy.Policy, eng *engine.Engine, log *audit.Logger) (*Gateway, err
 				Rewrite: func(pr *httputil.ProxyRequest) {
 					pr.SetURL(target)
 					pr.Out.Host = target.Host
+					// Agents offer br and zstd, which response scanning cannot
+					// read. Without this header the transport negotiates gzip
+					// and decodes it, so responses always arrive scannable.
+					pr.Out.Header.Del("Accept-Encoding")
 				},
 				ModifyResponse: func(resp *http.Response) error {
 					return g.modifyResponse(resp, format)
@@ -98,7 +102,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case errors.Is(err, errUnsupportedEncoding):
 				writeError(w, rt.format, http.StatusUnsupportedMediaType, "unscannable_body",
-					"Content-Encoding "+r.Header.Get("Content-Encoding")+" is not supported; send identity, gzip, or deflate")
+					"Content-Encoding "+r.Header.Get("Content-Encoding")+" is not supported; send identity, gzip, deflate, or zstd")
 			case errors.Is(err, errInvalidCompressedBody):
 				writeError(w, rt.format, http.StatusBadRequest, "invalid_encoding", "request body could not be decompressed")
 			case errors.Is(err, errBodyTooLarge):

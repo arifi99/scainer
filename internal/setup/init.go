@@ -195,7 +195,7 @@ func RunInit(opts InitOptions) (*InitResult, error) {
 			}
 
 		case "codex":
-			cfg := codex.GenerateConfig(opts.GatewayURL, hookCmd)
+			cfg := codex.GenerateConfig(p, opts.GatewayURL, hookCmd)
 			dest := filepath.Join(opts.WorkDir, ".codex", "scainer-config.toml")
 			if err := res.write(dest, []byte(cfg)); err != nil {
 				return nil, err
