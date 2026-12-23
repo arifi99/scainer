@@ -1,18 +1,13 @@
 package claudecode
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"regexp"
 	"slices"
+
+	"scainer/internal/hookmerge"
 )
 
-// scainerHook matches the hook commands GenerateSettings is given by
-// `scainer init` and `scainer gen claude`: BIN hook claude -policy PATH, where
-// BIN and PATH may be single-quoted. Commands that merely mention scainer
-// (wrapper scripts, pipelines) do not match, so they are left alone.
-var scainerHook = regexp.MustCompile(`^(?:'(?:[^']|'\\'')*'|[^\s';&|]+) hook claude -policy (?:'(?:[^']|'\\'')*'|[^\s';&|]+)$`)
+var ownCommand = hookmerge.OwnCommand("claude")
 
 // MergeSettings adds the generated settings to an existing settings file and
 // returns the new contents. Everything already in the file is kept:
@@ -25,16 +20,14 @@ var scainerHook = regexp.MustCompile(`^(?:'(?:[^']|'\\'')*'|[^\s';&|]+) hook cla
 // It returns existing unchanged when there is nothing to add, and an error,
 // rather than a guess, when the file does not have the expected shape.
 func MergeSettings(existing []byte, gen Settings) ([]byte, error) {
-	root := object{}
-	if len(bytes.TrimSpace(existing)) > 0 {
-		if err := decode(existing, &root); err != nil {
-			return nil, err
-		}
+	root, err := hookmerge.Parse(existing)
+	if err != nil {
+		return nil, err
 	}
 	changed := false
 
 	if len(gen.Env) > 0 {
-		env, err := root.child("env")
+		env, err := root.Child("env")
 		if err != nil {
 			return nil, err
 		}
@@ -43,13 +36,13 @@ func MergeSettings(existing []byte, gen Settings) ([]byte, error) {
 			if _, ok := env[k]; ok {
 				continue
 			}
-			if err := env.set(k, v); err != nil {
+			if err := env.Set(k, v); err != nil {
 				return nil, err
 			}
 			added = true
 		}
 		if added {
-			if err := root.set("env", env); err != nil {
+			if err := root.Set("env", env); err != nil {
 				return nil, err
 			}
 			changed = true
@@ -57,12 +50,12 @@ func MergeSettings(existing []byte, gen Settings) ([]byte, error) {
 	}
 
 	if gen.Permissions != nil {
-		perms, err := root.child("permissions")
+		perms, err := root.Child("permissions")
 		if err != nil {
 			return nil, err
 		}
 		var deny []string
-		if err := perms.get("deny", &deny); err != nil {
+		if err := perms.Get("deny", &deny); err != nil {
 			return nil, err
 		}
 		before := len(deny)
@@ -72,24 +65,24 @@ func MergeSettings(existing []byte, gen Settings) ([]byte, error) {
 			}
 		}
 		if len(deny) > before {
-			if err := perms.set("deny", deny); err != nil {
+			if err := perms.Set("deny", deny); err != nil {
 				return nil, err
 			}
-			if err := root.set("permissions", perms); err != nil {
+			if err := root.Set("permissions", perms); err != nil {
 				return nil, err
 			}
 			changed = true
 		}
 	}
 
-	hooks, err := root.child("hooks")
+	hooks, err := root.Child("hooks")
 	if err != nil {
 		return nil, err
 	}
 	hooksChanged := false
 	for event, want := range gen.Hooks {
-		var groups []object
-		if err := hooks.get(event, &groups); err != nil {
+		var groups []hookmerge.Object
+		if err := hooks.Get(event, &groups); err != nil {
 			return nil, err
 		}
 		groups, eventChanged, err := mergeHooks(groups, want)
@@ -97,14 +90,14 @@ func MergeSettings(existing []byte, gen Settings) ([]byte, error) {
 			return nil, fmt.Errorf("hooks.%s: %w", event, err)
 		}
 		if eventChanged {
-			if err := hooks.set(event, groups); err != nil {
+			if err := hooks.Set(event, groups); err != nil {
 				return nil, err
 			}
 			hooksChanged = true
 		}
 	}
 	if hooksChanged {
-		if err := root.set("hooks", hooks); err != nil {
+		if err := root.Set("hooks", hooks); err != nil {
 			return nil, err
 		}
 		changed = true
@@ -113,42 +106,42 @@ func MergeSettings(existing []byte, gen Settings) ([]byte, error) {
 	if !changed {
 		return existing, nil
 	}
-	return encode(root, "  ")
+	return hookmerge.Encode(root, "  ")
 }
 
 // mergeHooks makes sure every hook command in want runs for all matches of an
 // event, without touching hooks that are not scainer's.
-func mergeHooks(groups []object, want []Hook) ([]object, bool, error) {
+func mergeHooks(groups []hookmerge.Object, want []Hook) ([]hookmerge.Object, bool, error) {
 	changed := false
 	for _, w := range want {
 		for _, wantCmd := range w.Hooks {
 			covered := false
 			for _, g := range groups {
 				var matcher string
-				if err := g.get("matcher", &matcher); err != nil {
+				if err := g.Get("matcher", &matcher); err != nil {
 					return nil, false, err
 				}
-				var cmds []object
-				if err := g.get("hooks", &cmds); err != nil {
+				var cmds []hookmerge.Object
+				if err := g.Get("hooks", &cmds); err != nil {
 					return nil, false, err
 				}
 				groupChanged := false
 				for _, c := range cmds {
 					var kind, command string
-					if err := c.get("type", &kind); err != nil {
+					if err := c.Get("type", &kind); err != nil {
 						return nil, false, err
 					}
 					if kind != "command" {
 						continue
 					}
-					if err := c.get("command", &command); err != nil {
+					if err := c.Get("command", &command); err != nil {
 						return nil, false, err
 					}
 					if command != wantCmd.Command {
-						if !scainerHook.MatchString(command) {
+						if !ownCommand.MatchString(command) {
 							continue
 						}
-						if err := c.set("command", wantCmd.Command); err != nil {
+						if err := c.Set("command", wantCmd.Command); err != nil {
 							return nil, false, err
 						}
 						groupChanged = true
@@ -163,7 +156,7 @@ func mergeHooks(groups []object, want []Hook) ([]object, bool, error) {
 					}
 				}
 				if groupChanged {
-					if err := g.set("hooks", cmds); err != nil {
+					if err := g.Set("hooks", cmds); err != nil {
 						return nil, false, err
 					}
 					changed = true
@@ -172,13 +165,13 @@ func mergeHooks(groups []object, want []Hook) ([]object, bool, error) {
 			if covered {
 				continue
 			}
-			g := object{}
+			g := hookmerge.Object{}
 			if w.Matcher != "" {
-				if err := g.set("matcher", w.Matcher); err != nil {
+				if err := g.Set("matcher", w.Matcher); err != nil {
 					return nil, false, err
 				}
 			}
-			if err := g.set("hooks", []HookCommand{wantCmd}); err != nil {
+			if err := g.Set("hooks", []HookCommand{wantCmd}); err != nil {
 				return nil, false, err
 			}
 			groups = append(groups, g)
@@ -186,64 +179,4 @@ func mergeHooks(groups []object, want []Hook) ([]object, bool, error) {
 		}
 	}
 	return groups, changed, nil
-}
-
-// object is a JSON object whose values stay raw, so that keys and values this
-// package knows nothing about survive a round trip.
-type object map[string]json.RawMessage
-
-// get decodes key into v. A missing or null key leaves v at its zero value.
-func (o object) get(key string, v any) error {
-	raw, ok := o[key]
-	if !ok {
-		return nil
-	}
-	if err := json.Unmarshal(raw, v); err != nil {
-		return fmt.Errorf("%q: %w", key, err)
-	}
-	return nil
-}
-
-// child returns the object at key, or an empty one if it is missing or null.
-func (o object) child(key string) (object, error) {
-	c := object{}
-	if err := o.get(key, &c); err != nil {
-		return nil, err
-	}
-	if c == nil {
-		c = object{}
-	}
-	return c, nil
-}
-
-func (o object) set(key string, v any) error {
-	b, err := encode(v, "")
-	if err != nil {
-		return err
-	}
-	o[key] = b
-	return nil
-}
-
-func decode(b []byte, o *object) error {
-	if err := json.Unmarshal(b, o); err != nil {
-		return fmt.Errorf("not a valid JSON object: %w", err)
-	}
-	if *o == nil { // literal null
-		*o = object{}
-	}
-	return nil
-}
-
-// encode marshals without HTML escaping, so commands containing &, < or >
-// stay readable.
-func encode(v any, indent string) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", indent)
-	if err := enc.Encode(v); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
 }

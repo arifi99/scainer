@@ -118,6 +118,8 @@ func RunDoctor(opts DoctorOptions) DoctorReport {
 	return report
 }
 
+// checkCursorHooks looks for the `hook cursor` subcommand rather than the word
+// "scainer", which can also appear in the paths of the user's own hooks.
 func checkCursorHooks(workDir string) Check {
 	path := filepath.Join(workDir, ".cursor", "hooks.json")
 	b, err := os.ReadFile(path)
@@ -142,7 +144,7 @@ func checkCursorHooks(workDir string) Check {
 		entries := cfg.Hooks[ev]
 		hasScainer := false
 		for _, e := range entries {
-			if strings.Contains(e.Command, "scainer") {
+			if strings.Contains(e.Command, "hook cursor") {
 				hasScainer = true
 				if !e.FailClosed {
 					failOpen = append(failOpen, ev)
@@ -196,7 +198,7 @@ func checkClaudeSettings(workDir string) Check {
 	hasEvent := func(ev string) bool {
 		for _, h := range s.Hooks[ev] {
 			for _, cmd := range h.Hooks {
-				if strings.Contains(cmd.Command, "scainer") {
+				if strings.Contains(cmd.Command, "hook claude") {
 					return true
 				}
 			}

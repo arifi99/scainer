@@ -107,7 +107,8 @@ func DetectAgents(workDir, homeDir string) []string {
 
 // RunInit initializes policy.yaml (if missing or Force) and writes agent hook
 // configurations for detected or explicitly requested agents. Claude Code
-// settings are merged into the existing file; the other configs are replaced.
+// settings and Cursor hooks are merged into the existing file; the Codex
+// fragment is scainer's own file and is replaced.
 // Whenever an existing file changes, its previous contents are saved next to
 // it, and earlier backups are never overwritten.
 //
@@ -181,12 +182,10 @@ func RunInit(opts InitOptions) (*InitResult, error) {
 
 		switch agent {
 		case "cursor":
-			data, err := marshalIndented(cursor.GenerateHooks(hookCmd))
-			if err != nil {
-				return nil, err
-			}
 			dest := filepath.Join(opts.WorkDir, ".cursor", "hooks.json")
-			if err := res.write(dest, data); err != nil {
+			if _, err := res.merge(dest, func(existing []byte) ([]byte, error) {
+				return cursor.MergeHooks(existing, cursor.GenerateHooks(hookCmd))
+			}); err != nil {
 				return nil, err
 			}
 
@@ -211,14 +210,6 @@ func RunInit(opts InitOptions) (*InitResult, error) {
 	return res, nil
 }
 
-func marshalIndented(v any) ([]byte, error) {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	return append(b, '\n'), nil
-}
-
 // initClaude merges the scainer settings into .claude/settings.local.json and
 // notes anything in the user's own settings that limits or outlasts them.
 func (r *InitResult) initClaude(p *policy.Policy, opts InitOptions, hookCmd string) error {
@@ -229,15 +220,10 @@ func (r *InitResult) initClaude(p *policy.Policy, opts InitOptions, hookCmd stri
 	}
 
 	dest := filepath.Join(opts.WorkDir, ".claude", "settings.local.json")
-	existing, err := os.ReadFile(dest)
-	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("init: %w", err)
-	}
-	merged, err := claudecode.MergeSettings(existing, gen)
+	merged, err := r.merge(dest, func(existing []byte) ([]byte, error) {
+		return claudecode.MergeSettings(existing, gen)
+	})
 	if err != nil {
-		return fmt.Errorf("init: %s left unchanged: %w", dest, err)
-	}
-	if err := r.write(dest, merged); err != nil {
 		return err
 	}
 
@@ -270,6 +256,20 @@ func (r *InitResult) initClaude(p *policy.Policy, opts InitOptions, hookCmd stri
 		r.Notes = append(r.Notes, "Claude Code: kept your existing ANTHROPIC_BASE_URL, so traffic does NOT go through the scainer gateway. Set it to "+opts.GatewayURL+" to route it.")
 	}
 	return nil
+}
+
+// merge rewrites path with the result of fn, which gets the current contents
+// (nil if there is no file), and returns the new contents.
+func (r *InitResult) merge(path string, fn func([]byte) ([]byte, error)) ([]byte, error) {
+	existing, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("init: %w", err)
+	}
+	merged, err := fn(existing)
+	if err != nil {
+		return nil, fmt.Errorf("init: %s left unchanged: %w", path, err)
+	}
+	return merged, r.write(path, merged)
 }
 
 // write stores data at path and records the outcome. An existing file with

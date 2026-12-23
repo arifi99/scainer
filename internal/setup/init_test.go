@@ -158,22 +158,105 @@ func TestInitNeverOverwritesEarlierBackup(t *testing.T) {
 	}
 }
 
-func TestInitCursorKeepsFirstBackup(t *testing.T) {
-	dir := t.TempDir()
-	hooks := filepath.Join(dir, ".cursor", "hooks.json")
-	if err := os.MkdirAll(filepath.Dir(hooks), 0o750); err != nil {
+const userHooks = `{
+  "version": 1,
+  "custom": true,
+  "hooks": {
+    "beforeShellExecution": [{"command": "./my-scainer-audit.sh && true", "timeout": 5, "matcher": "curl|wget"}],
+    "preToolUse": [{"type": "prompt", "prompt": "Is this safe?"}],
+    "stop": [{"command": "./notify.sh", "loop_limit": null}]
+  }
+}`
+
+func hooksPath(dir string) string { return filepath.Join(dir, ".cursor", "hooks.json") }
+
+func writeHooks(t *testing.T, dir, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(hooksPath(dir)), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(hooks, []byte(`{"version":1}`), 0o600); err != nil {
+	if err := os.WriteFile(hooksPath(dir), []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, bin := range []string{"scainer", "scainer", "/opt/scainer"} {
-		if _, err := RunInit(InitOptions{WorkDir: dir, Agents: []string{"cursor"}, BinPath: bin}); err != nil {
-			t.Fatal(err)
+}
+
+func initCursor(t *testing.T, dir, bin string) *InitResult {
+	t.Helper()
+	res, err := RunInit(InitOptions{WorkDir: dir, Agents: []string{"cursor"}, BinPath: bin})
+	if err != nil {
+		t.Fatalf("RunInit: %v", err)
+	}
+	return res
+}
+
+func assertCursorHealthy(t *testing.T, dir string) {
+	t.Helper()
+	for _, c := range RunDoctor(DoctorOptions{WorkDir: dir, HomeDir: dir}).Checks {
+		if c.Name == "cursor-hooks" && c.Status != StatusPass {
+			t.Fatalf("doctor: %+v", c)
 		}
 	}
-	if got := readFile(t, hooks+".bak"); got != `{"version":1}` {
-		t.Fatalf("original backup lost: %s", got)
+}
+
+func TestInitCursorKeepsExistingHooksAcrossRuns(t *testing.T) {
+	dir := t.TempDir()
+	writeHooks(t, dir, userHooks)
+	initCursor(t, dir, "scainer")
+	first := readFile(t, hooksPath(dir))
+	assertContains(t, "hooks", parse(t, userHooks), parse(t, first))
+	assertCursorHealthy(t, dir)
+
+	res := initCursor(t, dir, "scainer")
+	if readFile(t, hooksPath(dir)) != first || len(res.UnchangedFiles) != 1 || len(res.BackedUpFiles) != 0 {
+		t.Fatalf("second run should be a no-op, got %+v", res)
+	}
+
+	// A new binary path updates scainer's hooks without duplicating them.
+	initCursor(t, dir, "/new/scainer")
+	got := readFile(t, hooksPath(dir))
+	if want := strings.ReplaceAll(first, `"scainer hook`, `"/new/scainer hook`); got != want {
+		t.Fatalf("want only the binary path changed, got:\n%s", got)
+	}
+	if readFile(t, hooksPath(dir)+".bak") != userHooks {
+		t.Fatal("original backup lost")
+	}
+}
+
+func TestInitCursorRepairsOwnHooks(t *testing.T) {
+	for name, edit := range map[string][2]string{
+		"fail open": {`"failClosed": true`, `"failClosed": false`},
+		"narrowed":  {`"matcher": "Write|Delete"`, `"matcher": "Write"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			initCursor(t, dir, "scainer")
+			good := readFile(t, hooksPath(dir))
+			edited := strings.Replace(good, edit[0], edit[1], 1)
+			if edited == good {
+				t.Fatalf("edit had no effect on:\n%s", good)
+			}
+			writeHooks(t, dir, edited)
+			initCursor(t, dir, "scainer")
+			got := readFile(t, hooksPath(dir))
+			if strings.Contains(got, `"failClosed": false`) || !strings.Contains(got, `"Write|Delete"`) {
+				t.Fatalf("not repaired:\n%s", got)
+			}
+			assertCursorHealthy(t, dir)
+		})
+	}
+}
+
+func TestInitCursorLeavesUnreadableHooksAlone(t *testing.T) {
+	for _, content := range []string{"{ // note\n}", `[]`, `{"version":2,"hooks":{}}`, `{"version":1,"hooks":{"preToolUse":{}}}`} {
+		dir := t.TempDir()
+		writeHooks(t, dir, content)
+		_, err := RunInit(InitOptions{WorkDir: dir, Agents: []string{"cursor"}})
+		if err == nil || !strings.Contains(err.Error(), "left unchanged") {
+			t.Fatalf("%s: want an error, got %v", content, err)
+		}
+		if got := readFile(t, hooksPath(dir)); got != content {
+			t.Fatalf("file modified: %s", got)
+		}
 	}
 }
 
