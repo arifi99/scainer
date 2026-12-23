@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -162,5 +163,61 @@ func TestDoctorDetectsInvalidPolicy(t *testing.T) {
 	report := RunDoctor(DoctorOptions{WorkDir: dir, HomeDir: dir})
 	if !report.HasFailures() {
 		t.Fatal("expected invalid policy to fail doctor")
+	}
+}
+
+func TestDoctorWarnsAboutFailOpenHooks(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := RunInit(InitOptions{WorkDir: dir, Mode: policy.ModeEnforce, Agents: []string{"claude", "codex"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Configs written before the hook commands failed closed.
+	for _, f := range []string{".claude/settings.local.json", ".codex/scainer-config.toml"} {
+		path := filepath.Join(dir, filepath.FromSlash(f))
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, bytes.ReplaceAll(b, []byte(" || exit 2"), nil), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range RunDoctor(DoctorOptions{WorkDir: dir, HomeDir: dir}).Checks {
+		if (c.Name == "claude-settings" || c.Name == "codex-config") &&
+			(c.Status != StatusWarn || !strings.Contains(c.Detail, "binary is missing")) {
+			t.Errorf("%s = %s %q, want a fail-open warning", c.Name, c.Status, c.Detail)
+		}
+	}
+}
+
+// Switching a pilot to enforce without regenerating leaves fail-open hooks.
+func TestDoctorWarnsAfterSwitchingPilotToEnforce(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := RunInit(InitOptions{WorkDir: dir, Mode: policy.ModeDryRun, Agents: []string{"claude", "codex"}}); err != nil {
+		t.Fatal(err)
+	}
+	warned := func() int {
+		n := 0
+		for _, c := range RunDoctor(DoctorOptions{WorkDir: dir, HomeDir: dir}).Checks {
+			if strings.Contains(c.Detail, "binary is missing") {
+				n++
+			}
+		}
+		return n
+	}
+	if n := warned(); n != 0 {
+		t.Fatalf("dry-run: %d fail-open warnings, want 0", n)
+	}
+	path := filepath.Join(dir, "policy.yaml")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = bytes.Replace(b, []byte("mode: dry-run"), []byte("mode: enforce"), 1)
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n := warned(); n != 2 {
+		t.Fatalf("enforce: %d fail-open warnings, want 2", n)
 	}
 }

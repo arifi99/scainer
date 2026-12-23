@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 var (
@@ -42,6 +44,15 @@ func decodeBody(r *http.Request, maxBytes int64) ([]byte, error) {
 		}
 		defer func() { _ = zr.Close() }()
 		return readBounded(zr, maxBytes, errInvalidCompressedBody)
+	case "zstd":
+		// Codex sends zstd bodies when signed in with a ChatGPT account.
+		zd, err := zstd.NewReader(io.LimitReader(r.Body, maxBytes+1),
+			zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(uint64(maxBytes))) //nolint:gosec // positive constant limit
+		if err != nil {
+			return nil, errInvalidCompressedBody
+		}
+		defer zd.Close()
+		return readBounded(zd, maxBytes, errInvalidCompressedBody)
 	default:
 		return nil, errUnsupportedEncoding
 	}

@@ -19,7 +19,7 @@ func testPolicy(t *testing.T) *policy.Policy {
 }
 
 func TestConfigIsValidTOML(t *testing.T) {
-	out := GenerateConfig("http://127.0.0.1:8787/", "scainer hook codex -policy '/tmp/my policy.yaml'")
+	out := GenerateConfig(testPolicy(t), "http://127.0.0.1:8787/", "scainer hook codex -policy '/tmp/my policy.yaml'")
 	var got map[string]any
 	if _, err := toml.Decode(out, &got); err != nil {
 		t.Fatalf("invalid TOML: %v\n%s", err, out)
@@ -38,13 +38,13 @@ func TestConfigIsValidTOML(t *testing.T) {
 	}
 	inner, _ := pre[0]["hooks"].([]map[string]any)
 	if len(inner) != 1 || inner[0]["type"] != "command" ||
-		inner[0]["command"] != "scainer hook codex -policy '/tmp/my policy.yaml'" {
+		inner[0]["command"] != "scainer hook codex -policy '/tmp/my policy.yaml' || exit 2" {
 		t.Fatalf("inner hooks = %#v", pre[0]["hooks"])
 	}
 }
 
 func TestConfigNoDoubleV1(t *testing.T) {
-	out := GenerateConfig("http://gw.example/v1", "x")
+	out := GenerateConfig(testPolicy(t), "http://gw.example/v1", "x")
 	if !strings.Contains(out, `openai_base_url = "http://gw.example/v1"`) {
 		t.Fatalf("bad base url:\n%s", out)
 	}

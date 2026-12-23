@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/klauspost/compress/zstd"
+
 	"scainer/internal/audit"
 	"scainer/internal/engine"
 	"scainer/internal/policy"
@@ -275,22 +277,24 @@ func TestOpenAIResponsesStructuredScanAndRedact(t *testing.T) {
 	}
 }
 
-func TestGzipAndDeflateBodiesDecodedAndScanned(t *testing.T) {
+func TestCompressedBodiesDecodedAndScanned(t *testing.T) {
 	h := newHarness(t, "enforce")
 	payload := `{"model":"claude-sonnet-4-20250514","messages":[{"role":"user","content":"Project for Acme Corp"}]}`
 
-	for _, enc := range []string{"gzip", "deflate"} {
+	for _, enc := range []string{"gzip", "deflate", "zstd"} {
 		t.Run(enc, func(t *testing.T) {
 			var buf bytes.Buffer
-			if enc == "gzip" {
-				zw := gzip.NewWriter(&buf)
-				_, _ = zw.Write([]byte(payload))
-				_ = zw.Close()
-			} else {
-				zw := zlib.NewWriter(&buf)
-				_, _ = zw.Write([]byte(payload))
-				_ = zw.Close()
+			var zw io.WriteCloser
+			switch enc {
+			case "gzip":
+				zw = gzip.NewWriter(&buf)
+			case "deflate":
+				zw = zlib.NewWriter(&buf)
+			case "zstd":
+				zw, _ = zstd.NewWriter(&buf)
 			}
+			_, _ = zw.Write([]byte(payload))
+			_ = zw.Close()
 
 			req, _ := http.NewRequest("POST", h.gw.URL+"/v1/messages", &buf)
 			req.Header.Set("Content-Type", "application/json")
@@ -326,6 +330,36 @@ func TestZipBombRejected(t *testing.T) {
 	_, err := decodeBody(req, 512)
 	if !errors.Is(err, errBodyTooLarge) {
 		t.Fatalf("want errBodyTooLarge, got %v", err)
+	}
+}
+
+func TestZstdBombAndGarbageRejected(t *testing.T) {
+	enc, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bomb := enc.EncodeAll(bytes.Repeat([]byte("A"), 8<<20), nil)
+	for name, body := range map[string][]byte{"bomb": bomb, "garbage": []byte("not zstd"), "truncated": bomb[:len(bomb)/2]} {
+		req, _ := http.NewRequest("POST", "http://localhost/v1/responses", bytes.NewReader(body))
+		req.Header.Set("Content-Encoding", "zstd")
+		if got, err := decodeBody(req, 1<<20); err == nil {
+			t.Errorf("%s: want an error, got %d bytes", name, len(got))
+		}
+	}
+}
+
+func TestAcceptEncodingNotForwarded(t *testing.T) {
+	h := newHarness(t, "enforce")
+	req, _ := http.NewRequest("POST", h.gw.URL+"/v1/messages", strings.NewReader("{}"))
+	req.Header.Set("Accept-Encoding", "gzip, deflate, br, zstd")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	hdr, _ := h.lastHeader.Load().(http.Header)
+	if got := hdr.Get("Accept-Encoding"); strings.Contains(got, "br") || strings.Contains(got, "zstd") {
+		t.Fatalf("upstream was offered encodings that cannot be scanned: %q", got)
 	}
 }
 
