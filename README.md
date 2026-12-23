@@ -23,7 +23,7 @@ policy.yaml ──► engine (detectors + vault) ──┬─► gateway    (Ant
 ## Install
 
 ```bash
-# From source (Go 1.23+)
+# From source (Go 1.25+)
 make build
 
 # Or download a pre-built binary from GitHub Releases, or use the installer:
