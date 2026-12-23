@@ -131,6 +131,6 @@ Same setup and versions, scainer rebuilt with the fixes, run with `scripts/lab-a
 | C6b | Pass | Claude Code: prompt blocked with the `scainer` binary missing. |
 | X3b | Pass (hook trusted) | Codex: shell command blocked with the `scainer` binary missing. |
 
-- Hook commands now end in `|| exit 2`. Existing configs must be regenerated; `scainer doctor` warns about old ones.
+- In `enforce` mode, hook commands now end in `|| exit 2`. In `dry-run` they do not, so a pilot never blocks work. Configs must be regenerated after switching to `enforce`; `scainer doctor` warns until then.
 - Both agents also accept `br` and `zstd` **responses**, which the gateway cannot scan and would have refused with 502. It no longer passes that offer upstream.
 - Not tested: a real provider, macOS, or Windows shells.

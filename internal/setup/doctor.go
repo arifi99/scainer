@@ -110,8 +110,8 @@ func RunDoctor(opts DoctorOptions) DoctorReport {
 	}
 
 	report.Checks = append(report.Checks, checkCursorHooks(opts.WorkDir))
-	report.Checks = append(report.Checks, checkClaudeSettings(opts.WorkDir))
-	report.Checks = append(report.Checks, checkCodexConfig(opts.WorkDir, opts.HomeDir))
+	report.Checks = append(report.Checks, checkClaudeSettings(opts.WorkDir, p))
+	report.Checks = append(report.Checks, checkCodexConfig(opts.WorkDir, opts.HomeDir, p))
 	report.Checks = append(report.Checks, checkGatewayHealth(p, opts.GatewayURL))
 	report.Checks = append(report.Checks, checkAuditLog(opts.WorkDir, p))
 
@@ -170,7 +170,7 @@ func checkCursorHooks(workDir string) Check {
 	return Check{Name: "cursor-hooks", Status: StatusPass, Detail: fmt.Sprintf("all %d events configured with failClosed=true", len(cursor.Events))}
 }
 
-func checkClaudeSettings(workDir string) Check {
+func checkClaudeSettings(workDir string, p *policy.Policy) Check {
 	candidates := []string{
 		filepath.Join(workDir, ".claude", "settings.local.json"),
 		filepath.Join(workDir, ".claude", "settings.json"),
@@ -207,7 +207,7 @@ func checkClaudeSettings(workDir string) Check {
 	for _, groups := range s.Hooks {
 		for _, h := range groups {
 			for _, cmd := range h.Hooks {
-				if failsOpen(cmd.Command, "claude") {
+				if failsOpen(p, cmd.Command, "claude") {
 					return Check{Name: "claude-settings", Status: StatusWarn, Detail: foundPath + ": hooks allow everything if the scainer binary is missing; " + failOpenFix}
 				}
 			}
@@ -225,8 +225,12 @@ func checkClaudeSettings(workDir string) Check {
 const failOpenFix = "append `|| exit 2` to the hook command"
 
 // failsOpen reports whether config text runs a scainer hook for agent without
-// the claudecode.FailClosed suffix, as versions before it was added generated.
-func failsOpen(text, agent string) bool {
+// the claudecode.FailClosed suffix, as configs do that were generated in
+// dry-run mode or by older versions. It only matters in enforce mode.
+func failsOpen(p *policy.Policy, text, agent string) bool {
+	if p == nil || p.Mode == policy.ModeDryRun {
+		return false
+	}
 	for _, line := range strings.Split(text, "\n") {
 		if strings.Contains(line, "scainer") && strings.Contains(line, " hook "+agent+" ") && !strings.Contains(line, "|| exit 2") {
 			return true
@@ -235,7 +239,7 @@ func failsOpen(text, agent string) bool {
 	return false
 }
 
-func checkCodexConfig(workDir, homeDir string) Check {
+func checkCodexConfig(workDir, homeDir string, p *policy.Policy) Check {
 	candidates := []string{
 		filepath.Join(workDir, ".codex", "scainer-config.toml"),
 	}
@@ -245,7 +249,7 @@ func checkCodexConfig(workDir, homeDir string) Check {
 	for _, c := range candidates {
 		if b, err := os.ReadFile(c); err == nil {
 			if strings.Contains(string(b), "scainer hook codex") {
-				if failsOpen(string(b), "codex") {
+				if failsOpen(p, string(b), "codex") {
 					return Check{Name: "codex-config", Status: StatusWarn, Detail: c + ": hooks allow everything if the scainer binary is missing; " + failOpenFix}
 				}
 				return Check{Name: "codex-config", Status: StatusPass, Detail: c + " contains scainer hook"}

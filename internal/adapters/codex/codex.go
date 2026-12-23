@@ -21,7 +21,7 @@ import (
 // GenerateConfig returns a user-level config.toml fragment: gateway routing
 // and a PreToolUse hook. Merge it into ~/.codex/config.toml. Provider keys are
 // ignored in a project-level .codex/config.toml.
-func GenerateConfig(gatewayURL, hookCommand string) string {
+func GenerateConfig(p *policy.Policy, gatewayURL, hookCommand string) string {
 	base := strings.TrimSuffix(strings.TrimRight(gatewayURL, "/"), "/v1")
 
 	var b strings.Builder
@@ -40,7 +40,7 @@ func GenerateConfig(gatewayURL, hookCommand string) string {
 	b.WriteString("[features]\nhooks = true\n\n")
 	b.WriteString("[[hooks.PreToolUse]]\nmatcher = \".*\"\n\n")
 	b.WriteString("[[hooks.PreToolUse.hooks]]\ntype = \"command\"\n")
-	fmt.Fprintf(&b, "command = %s\n", tomlQuote(claudecode.FailClosed(hookCommand)))
+	fmt.Fprintf(&b, "command = %s\n", tomlQuote(claudecode.FailClosed(p, hookCommand)))
 	return b.String()
 }
 

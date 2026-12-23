@@ -110,7 +110,12 @@ type HookCommand struct {
 // and Codex only block on exit code 2, so a missing or crashing scainer binary
 // (exit 127, 126, ...) would otherwise let every prompt and tool call through.
 // The syntax is valid in POSIX shells, cmd.exe, and PowerShell 7.
-func FailClosed(command string) string {
+//
+// In dry-run mode the command is returned unchanged: a pilot must never block.
+func FailClosed(p *policy.Policy, command string) string {
+	if p.Mode == policy.ModeDryRun {
+		return command
+	}
 	return fmt.Sprintf("%s || exit %d", command, ExitBlock)
 }
 
@@ -118,7 +123,7 @@ func FailClosed(command string) string {
 // gatewayURL may be empty to skip routing through the gateway. hookCommand is
 // the full command Claude Code runs for hooks; it is wrapped with FailClosed.
 func GenerateSettings(p *policy.Policy, gatewayURL, hookCommand string) Settings {
-	hookCommand = FailClosed(hookCommand)
+	hookCommand = FailClosed(p, hookCommand)
 	s := Settings{
 		Hooks: map[string][]Hook{
 			"UserPromptSubmit": {{Hooks: []HookCommand{{Type: "command", Command: hookCommand}}}},

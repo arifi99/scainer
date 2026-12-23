@@ -111,6 +111,7 @@ func TestFailClosedExitCodes(t *testing.T) {
 	if err != nil {
 		t.Skip("no POSIX shell")
 	}
+	enforce := &policy.Policy{Mode: policy.ModeEnforce}
 	for command, want := range map[string]int{
 		"exit 0 | cat":                       0,
 		"sh -c 'exit 2'":                     2,
@@ -118,10 +119,17 @@ func TestFailClosedExitCodes(t *testing.T) {
 		"/no/such/scainer hook claude":       2,
 		"'/no such dir/scainer' hook claude": 2,
 	} {
-		cmd := exec.Command(sh, "-c", FailClosed(command)) //nolint:gosec // fixed test commands
+		cmd := exec.Command(sh, "-c", FailClosed(enforce, command)) //nolint:gosec // fixed test commands
 		_ = cmd.Run()
 		if got := cmd.ProcessState.ExitCode(); got != want {
 			t.Errorf("%s: exit %d, want %d", command, got, want)
 		}
+	}
+}
+
+func TestFailClosedLeavesDryRunAlone(t *testing.T) {
+	const command = "scainer hook claude"
+	if got := FailClosed(&policy.Policy{Mode: policy.ModeDryRun}, command); got != command {
+		t.Fatalf("dry-run hook can block: %q", got)
 	}
 }

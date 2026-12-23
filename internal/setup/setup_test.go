@@ -189,3 +189,35 @@ func TestDoctorWarnsAboutFailOpenHooks(t *testing.T) {
 		}
 	}
 }
+
+// Switching a pilot to enforce without regenerating leaves fail-open hooks.
+func TestDoctorWarnsAfterSwitchingPilotToEnforce(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := RunInit(InitOptions{WorkDir: dir, Mode: policy.ModeDryRun, Agents: []string{"claude", "codex"}}); err != nil {
+		t.Fatal(err)
+	}
+	warned := func() int {
+		n := 0
+		for _, c := range RunDoctor(DoctorOptions{WorkDir: dir, HomeDir: dir}).Checks {
+			if strings.Contains(c.Detail, "binary is missing") {
+				n++
+			}
+		}
+		return n
+	}
+	if n := warned(); n != 0 {
+		t.Fatalf("dry-run: %d fail-open warnings, want 0", n)
+	}
+	path := filepath.Join(dir, "policy.yaml")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = bytes.Replace(b, []byte("mode: dry-run"), []byte("mode: enforce"), 1)
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n := warned(); n != 2 {
+		t.Fatalf("enforce: %d fail-open warnings, want 2", n)
+	}
+}

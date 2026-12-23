@@ -536,7 +536,7 @@ func cmdGen(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintln(stderr, "scainer: gen codex -kind config requires -gateway")
 				return 2
 			}
-			fmt.Fprint(stdout, codex.GenerateConfig(*gwURL, hookCmd))
+			fmt.Fprint(stdout, codex.GenerateConfig(p, *gwURL, hookCmd))
 		case "requirements":
 			fmt.Fprint(stdout, codex.GenerateRequirements(p, codex.RequirementsOptions{RequireAPILogin: *apiLogin}))
 		default:

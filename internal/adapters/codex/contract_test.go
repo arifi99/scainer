@@ -10,7 +10,7 @@ import (
 
 func TestGeneratedTOMLContracts(t *testing.T) {
 	hookCmd := `"C:\Program Files\scainer\scainer.exe" hook codex -policy "C:\Users\dev\my policy.yaml"`
-	cfgStr := GenerateConfig("http://127.0.0.1:8787", hookCmd)
+	cfgStr := GenerateConfig(&policy.Policy{Mode: policy.ModeEnforce}, "http://127.0.0.1:8787", hookCmd)
 
 	var cfg struct {
 		OpenAIBaseURL string `toml:"openai_base_url"`
