@@ -36,7 +36,7 @@ func TestGeneratedTOMLContracts(t *testing.T) {
 	if !cfg.Features.Hooks {
 		t.Fatal("expected features.hooks=true")
 	}
-	if len(cfg.Hooks.PreToolUse) == 0 || len(cfg.Hooks.PreToolUse[0].Hooks) == 0 || cfg.Hooks.PreToolUse[0].Hooks[0].Command != hookCmd {
+	if len(cfg.Hooks.PreToolUse) == 0 || len(cfg.Hooks.PreToolUse[0].Hooks) == 0 || cfg.Hooks.PreToolUse[0].Hooks[0].Command != hookCmd+" || exit 2" {
 		t.Fatalf("unexpected PreToolUse hooks: %+v", cfg.Hooks.PreToolUse)
 	}
 

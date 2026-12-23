@@ -20,7 +20,7 @@ Replace raw-body scanning in `internal/gateway` with schema-aware request & resp
 - [x] **Anthropic Messages Parser (`/v1/messages`):** Extract and scan `system`, `messages[].content` (text blocks, `tool_use` inputs, `tool_result` outputs), and metadata without touching JSON structure.
 - [x] **OpenAI Chat Completions Parser (`/v1/chat/completions`):** Extract and scan `messages[].content`, `tool_calls[].function.arguments`, and `tool` role responses (including nested JSON-encoded tool arguments).
 - [x] **OpenAI Responses Parser (`/v1/responses`):** Parse `input` items, instructions, and function call outputs.
-- [x] **Compression Support (Fail-Closed on Unknown):** Decompress `gzip` and `deflate` request bodies before scanning (stripping `Content-Encoding` cleanly upstream), while rejecting unknown encodings (`br`, `zstd`, etc.) fail-closed (`415`). *(Note: `zstd` support deferred until external dependency is added.)*
+- [x] **Compression Support (Fail-Closed on Unknown):** Decompress `gzip`, `deflate`, and `zstd` request bodies before scanning (stripping `Content-Encoding` cleanly upstream), while rejecting unknown encodings (`br`, etc.) fail-closed (`415`).
 - [x] **Body Size & Memory Guardrails:** Enforce configurable max payload limits (`maxBodyBytes = 10 MiB`) on both wire and decompressed payloads (zip-bomb protection).
 
 ---

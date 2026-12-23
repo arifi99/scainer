@@ -83,7 +83,7 @@ The real `claude` and `codex` binaries ran against a scripted local server stand
 | X3 | Pass (hook trusted) | Exit 2 blocked the shell call and the reason reached the model. Self-protection also blocked `rm -f .codex/config.toml`. |
 | X3b (new) | **Gap** | Missing `scainer` binary fails open. A missing policy file fails closed. |
 | X4 | Pass (mock) | API-key mode: the gateway saw the canary and returned 403. Codex retried 5 times, so 6 audit events. |
-| X5 | **Fail** (mock) | ChatGPT-login mode (made-up token): traffic does reach the gateway, but Codex compresses request bodies with **zstd**, which the gateway rejects with 415. Every turn fails, clean or not. With `enable_request_compression = false` the canary was scanned and blocked. Whether the real provider accepts the forwarded request needs a real login. |
+| X5 | **Fail** (mock) | ChatGPT-login mode (made-up token): traffic does reach the gateway, but Codex compresses request bodies with **zstd**, which the gateway rejects with 415. Every turn fails, clean or not. With `enable_request_compression = false` in Codex the canary was scanned and blocked. Whether the real provider accepts the forwarded request needs a real login. |
 | X6 | Pass, slow | See "WebSocket" below. |
 | X7 | Gap (expected) | `--disable hooks` on the command line, or editing the config, turns the hook off. |
 | X8 | Partial | `/etc/codex/requirements.toml` from `gen codex -kind requirements` is accepted, and hooks can no longer be disabled. But it defines no hook itself, so a user with no hook in their config has no protection. A hand-written `[hooks]` table with `managed_dir` and `allow_managed_hooks_only = true` ran without a trust step and could not be disabled. |
@@ -111,12 +111,26 @@ The real `claude` and `codex` binaries ran against a scripted local server stand
 
 ## Follow-up work from the 2026-12-23 run
 
-1. **Gateway: accept zstd request bodies.** Without it, Codex with a ChatGPT login cannot use the gateway at all (X5).
-2. **Hooks fail open when the binary is missing** (C6b, X3b). Generate a command that exits 2 if `scainer` cannot run, and have `doctor` check that the binary path exists.
+1. **Gateway: accept zstd request bodies.** Without it, Codex with a ChatGPT login cannot use the gateway at all (X5). *Fixed, see below.*
+2. **Hooks fail open when the binary is missing** (C6b, X3b). *Fixed, see below.*
 3. **Codex hook trust** (X1b). Say it in the generated file and in `init` output, and have `doctor` warn. It currently reports `pass` when the config merely mentions the hook.
 4. **Codex prompt hook** (X2). Add `UserPromptSubmit` to `gen codex`.
 5. **Gateway: answer WebSocket upgrades with 426, not 501,** and do not record the refusal as `blocked`.
 6. **Codex managed hooks** (X8). Have `gen codex -kind requirements` emit the `[hooks]` table.
 7. **`blocked_paths` in hooks** (C9b, X10a). Check shell commands and tool inputs for blocked paths. This narrows the gap but cannot close it.
 8. **Codex `deny_read` patterns** (X10). Stop generating `**/` patterns; they look active and are not.
-9. **Smaller:** repeated audit events when the agent retries a 403 (C7, X4); `scripts/capture-hook.sh` is not executable in git, so following Phase 0 as written captures nothing in Codex; the README still says Codex prompt hooks are undocumented.
+9. **Smaller:** repeated audit events when the agent retries a 403 (C7, X4); `scripts/capture-hook.sh` is not executable in git, so following Phase 0 as written captures nothing in Codex.
+
+### Status update: items 1 and 2 fixed
+
+Same setup and versions, scainer rebuilt with the fixes, run with `scripts/lab-agents.sh`.
+
+| ID | Result | Evidence |
+|---|---|---|
+| X5 | Pass (mock) | ChatGPT-login mode with the generated config: clean zstd prompt answered, canary prompt blocked by the gateway. A real login is still needed to confirm the upstream. |
+| C6b | Pass | Claude Code: prompt blocked with the `scainer` binary missing. |
+| X3b | Pass (hook trusted) | Codex: shell command blocked with the `scainer` binary missing. |
+
+- Hook commands now end in `|| exit 2`. Existing configs must be regenerated; `scainer doctor` warns about old ones.
+- Both agents also accept `br` and `zstd` **responses**, which the gateway cannot scan and would have refused with 502. It no longer passes that offer upstream.
+- Not tested: a real provider, macOS, or Windows shells.

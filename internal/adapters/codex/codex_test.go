@@ -38,7 +38,7 @@ func TestConfigIsValidTOML(t *testing.T) {
 	}
 	inner, _ := pre[0]["hooks"].([]map[string]any)
 	if len(inner) != 1 || inner[0]["type"] != "command" ||
-		inner[0]["command"] != "scainer hook codex -policy '/tmp/my policy.yaml'" {
+		inner[0]["command"] != "scainer hook codex -policy '/tmp/my policy.yaml' || exit 2" {
 		t.Fatalf("inner hooks = %#v", pre[0]["hooks"])
 	}
 }

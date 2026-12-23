@@ -204,12 +204,35 @@ func checkClaudeSettings(workDir string) Check {
 		return false
 	}
 
+	for _, groups := range s.Hooks {
+		for _, h := range groups {
+			for _, cmd := range h.Hooks {
+				if failsOpen(cmd.Command, "claude") {
+					return Check{Name: "claude-settings", Status: StatusWarn, Detail: foundPath + ": hooks allow everything if the scainer binary is missing; " + failOpenFix}
+				}
+			}
+		}
+	}
+
 	hasPrompt := hasEvent("UserPromptSubmit")
 	hasTool := hasEvent("PreToolUse")
 	if hasPrompt && hasTool {
 		return Check{Name: "claude-settings", Status: StatusPass, Detail: foundPath + " has UserPromptSubmit and PreToolUse hooks"}
 	}
 	return Check{Name: "claude-settings", Status: StatusWarn, Detail: foundPath + " is missing UserPromptSubmit or PreToolUse scainer hook"}
+}
+
+const failOpenFix = "append `|| exit 2` to the hook command"
+
+// failsOpen reports whether config text runs a scainer hook for agent without
+// the claudecode.FailClosed suffix, as versions before it was added generated.
+func failsOpen(text, agent string) bool {
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "scainer") && strings.Contains(line, " hook "+agent+" ") && !strings.Contains(line, "|| exit 2") {
+			return true
+		}
+	}
+	return false
 }
 
 func checkCodexConfig(workDir, homeDir string) Check {
@@ -222,6 +245,9 @@ func checkCodexConfig(workDir, homeDir string) Check {
 	for _, c := range candidates {
 		if b, err := os.ReadFile(c); err == nil {
 			if strings.Contains(string(b), "scainer hook codex") {
+				if failsOpen(string(b), "codex") {
+					return Check{Name: "codex-config", Status: StatusWarn, Detail: c + ": hooks allow everything if the scainer binary is missing; " + failOpenFix}
+				}
 				return Check{Name: "codex-config", Status: StatusPass, Detail: c + " contains scainer hook"}
 			}
 			return Check{Name: "codex-config", Status: StatusWarn, Detail: c + " does not reference `scainer hook codex`"}

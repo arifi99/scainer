@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"strings"
 
+	"scainer/internal/adapters/claudecode"
 	"scainer/internal/policy"
 )
 
@@ -39,7 +40,7 @@ func GenerateConfig(gatewayURL, hookCommand string) string {
 	b.WriteString("[features]\nhooks = true\n\n")
 	b.WriteString("[[hooks.PreToolUse]]\nmatcher = \".*\"\n\n")
 	b.WriteString("[[hooks.PreToolUse.hooks]]\ntype = \"command\"\n")
-	fmt.Fprintf(&b, "command = %s\n", tomlQuote(hookCommand))
+	fmt.Fprintf(&b, "command = %s\n", tomlQuote(claudecode.FailClosed(hookCommand)))
 	return b.String()
 }
 

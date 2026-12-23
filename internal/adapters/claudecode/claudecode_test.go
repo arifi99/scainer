@@ -3,6 +3,7 @@ package claudecode
 import (
 	"bytes"
 	"encoding/json"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -97,9 +98,30 @@ func TestGenerateSettings(t *testing.T) {
 		`"ANTHROPIC_BASE_URL":"http://127.0.0.1:8787"`,
 		`"Read(./.env)"`, `"Read(**/*.pem)"`, `"Read(./secrets/**)"`,
 		`"UserPromptSubmit"`, `"PreToolUse"`,
+		`"scainer hook claude || exit 2"`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("settings missing %s\n%s", want, out)
+		}
+	}
+}
+
+func TestFailClosedExitCodes(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no POSIX shell")
+	}
+	for command, want := range map[string]int{
+		"exit 0 | cat":                       0,
+		"sh -c 'exit 2'":                     2,
+		"sh -c 'exit 1'":                     2,
+		"/no/such/scainer hook claude":       2,
+		"'/no such dir/scainer' hook claude": 2,
+	} {
+		cmd := exec.Command(sh, "-c", FailClosed(command)) //nolint:gosec // fixed test commands
+		_ = cmd.Run()
+		if got := cmd.ProcessState.ExitCode(); got != want {
+			t.Errorf("%s: exit %d, want %d", command, got, want)
 		}
 	}
 }
