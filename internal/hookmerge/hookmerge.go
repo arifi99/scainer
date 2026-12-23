@@ -11,11 +11,12 @@ import (
 
 // OwnCommand returns a pattern for the hook commands `scainer init` and
 // `scainer gen` write for agent: BIN hook AGENT -policy PATH, where BIN and
-// PATH may be single-quoted. Commands that merely mention scainer (wrapper
+// PATH may be single-quoted, optionally followed by `|| exit 2` to block when
+// BIN is missing. Commands that merely mention scainer (wrapper
 // scripts, pipelines) do not match, so callers leave them alone.
 func OwnCommand(agent string) *regexp.Regexp {
 	const word = `(?:'(?:[^']|'\\'')*'|[^\s';&|]+)`
-	return regexp.MustCompile(`^` + word + ` hook ` + regexp.QuoteMeta(agent) + ` -policy ` + word + `$`)
+	return regexp.MustCompile(`^` + word + ` hook ` + regexp.QuoteMeta(agent) + ` -policy ` + word + `(?: \|\| exit 2)?$`)
 }
 
 // Object is a JSON object whose values stay raw, so that keys and values this
