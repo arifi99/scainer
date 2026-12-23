@@ -17,7 +17,7 @@ policy.yaml ──► engine (detectors + vault) ──┬─► gateway    (Ant
 - **Detection Engine:** 22 Gitleaks-grade secret detectors, Shannon entropy & checksum validators (Luhn, IBAN Mod-97, SSA SSN), opt-in local PII, global/per-rule allowlists, inline `scainer:ignore` suppressions, and an ephemeral in-memory `SCAINER_REDACT_<RULE>_001` placeholder vault.
 - **LLM Gateway (`scainer serve`):** Reverse proxy with structured per-API JSON parsing for Anthropic Messages (`/v1/messages`), OpenAI Chat Completions (`/v1/chat/completions`), and OpenAI Responses (`/v1/responses`), `gzip`/`deflate` decompression with zip-bomb caps, streaming SSE chunk-window response scanning, optional placeholder re-hydration, and fail-closed WebSocket rejection.
 - **MCP Proxy (`scainer mcp-proxy`):** Bidirectional DLP proxy for stdio (`-- CMD`) and remote HTTP/SSE (`-upstream URL`) MCP servers — enforces server allow/deny lists and tool denylists, scans `tools/call` inputs and outputs, and wraps existing `.cursor/mcp.json` / `.mcp.json` configs via `scainer gen mcp`.
-- **CLI & Agent UX:** `scainer init` (auto-detects agents & creates starter `dry-run` config with `.bak` backups), `scainer doctor` (verifies policy, `failClosed` hooks, and gateway `/healthz`), `scainer report` (turns `scainer-audit.jsonl` into text, Markdown, JSON, or print-to-PDF HTML Shadow Risk Audit reports).
+- **CLI & Agent UX:** `scainer init` (auto-detects agents & creates starter `dry-run` config; merges into existing Claude Code settings and never overwrites an earlier `.bak` backup), `scainer doctor` (verifies policy, `failClosed` hooks, and gateway `/healthz`), `scainer report` (turns `scainer-audit.jsonl` into text, Markdown, JSON, or print-to-PDF HTML Shadow Risk Audit reports).
 - **Audit:** JSONL metadata only. Matched secret values are never logged.
 
 ## Install
@@ -49,7 +49,9 @@ scainer gen mcp -in .cursor/mcp.json -write
 scainer report -days 7 -format html -out scainer-report.html
 ```
 
-Start in `mode: dry-run` to see what would be flagged, then switch to `enforce`.
+Start in `mode: dry-run` to see what would be flagged. In this mode `scainer init` only adds audit hooks to Claude Code: it does not block file reads or route Claude through the gateway, so nothing breaks if the gateway is not running. The hooks audit prompts and tool inputs; to also audit full API traffic during a pilot, start `scainer serve` and set `ANTHROPIC_BASE_URL` yourself.
+
+To enforce, set `mode: enforce` in `policy.yaml` and run `scainer init` again. That adds the `Read(...)` deny rules and gateway routing to `.claude/settings.local.json`, so keep `scainer serve` running from then on.
 
 ## Agent coverage
 

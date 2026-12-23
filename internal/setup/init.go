@@ -3,11 +3,13 @@
 package setup
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"scainer/internal/adapters/claudecode"
@@ -31,8 +33,10 @@ type InitOptions struct {
 type InitResult struct {
 	PolicyPath     string
 	PolicyCreated  bool
+	Mode           string // mode of the policy in effect, which may predate this run
 	DetectedAgents []string
 	WrittenFiles   []string
+	UnchangedFiles []string // already up to date, not rewritten
 	BackedUpFiles  []string
 	Notes          []string
 }
@@ -102,8 +106,13 @@ func DetectAgents(workDir, homeDir string) []string {
 }
 
 // RunInit initializes policy.yaml (if missing or Force) and writes agent hook
-// configurations for detected or explicitly requested agents, backing up any
-// pre-existing config files to .bak.
+// configurations for detected or explicitly requested agents. Claude Code
+// settings are merged into the existing file; the other configs are replaced.
+// Whenever an existing file changes, its previous contents are saved next to
+// it, and earlier backups are never overwritten.
+//
+// With a dry-run policy, Claude Code only gets the audit hooks: deny rules and
+// gateway routing change how it behaves, so they are added in enforce mode.
 func RunInit(opts InitOptions) (*InitResult, error) {
 	if opts.WorkDir == "" {
 		opts.WorkDir = "."
@@ -146,6 +155,7 @@ func RunInit(opts InitOptions) (*InitResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	res.Mode = p.Mode
 	absPolicy, err := filepath.Abs(polPath)
 	if err != nil {
 		absPolicy = polPath
@@ -176,40 +186,20 @@ func RunInit(opts InitOptions) (*InitResult, error) {
 				return nil, err
 			}
 			dest := filepath.Join(opts.WorkDir, ".cursor", "hooks.json")
-			backedUp, err := writeWithBackup(dest, data)
-			if err != nil {
+			if err := res.write(dest, data); err != nil {
 				return nil, err
-			}
-			res.WrittenFiles = append(res.WrittenFiles, dest)
-			if backedUp {
-				res.BackedUpFiles = append(res.BackedUpFiles, dest+".bak")
 			}
 
 		case "claude":
-			data, err := marshalIndented(claudecode.GenerateSettings(p, opts.GatewayURL, hookCmd))
-			if err != nil {
+			if err := res.initClaude(p, opts, hookCmd); err != nil {
 				return nil, err
-			}
-			dest := filepath.Join(opts.WorkDir, ".claude", "settings.local.json")
-			backedUp, err := writeWithBackup(dest, data)
-			if err != nil {
-				return nil, err
-			}
-			res.WrittenFiles = append(res.WrittenFiles, dest)
-			if backedUp {
-				res.BackedUpFiles = append(res.BackedUpFiles, dest+".bak")
 			}
 
 		case "codex":
 			cfg := codex.GenerateConfig(opts.GatewayURL, hookCmd)
 			dest := filepath.Join(opts.WorkDir, ".codex", "scainer-config.toml")
-			backedUp, err := writeWithBackup(dest, []byte(cfg))
-			if err != nil {
+			if err := res.write(dest, []byte(cfg)); err != nil {
 				return nil, err
-			}
-			res.WrittenFiles = append(res.WrittenFiles, dest)
-			if backedUp {
-				res.BackedUpFiles = append(res.BackedUpFiles, dest+".bak")
 			}
 			res.Notes = append(res.Notes, "Codex: merge "+dest+" into ~/.codex/config.toml (project-level provider keys are ignored by Codex).")
 
@@ -229,21 +219,110 @@ func marshalIndented(v any) ([]byte, error) {
 	return append(b, '\n'), nil
 }
 
-func writeWithBackup(path string, data []byte) (bool, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		return false, err
+// initClaude merges the scainer settings into .claude/settings.local.json and
+// notes anything in the user's own settings that limits or outlasts them.
+func (r *InitResult) initClaude(p *policy.Policy, opts InitOptions, hookCmd string) error {
+	full := claudecode.GenerateSettings(p, opts.GatewayURL, hookCmd)
+	gen := full
+	if p.Mode == policy.ModeDryRun {
+		gen.Env, gen.Permissions = nil, nil
 	}
-	backedUp := false
-	if existing, err := os.ReadFile(path); err == nil {
-		if err := os.WriteFile(path+".bak", existing, 0o600); err != nil {
-			return false, fmt.Errorf("backup %s: %w", path, err)
+
+	dest := filepath.Join(opts.WorkDir, ".claude", "settings.local.json")
+	existing, err := os.ReadFile(dest)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("init: %w", err)
+	}
+	merged, err := claudecode.MergeSettings(existing, gen)
+	if err != nil {
+		return fmt.Errorf("init: %s left unchanged: %w", dest, err)
+	}
+	if err := r.write(dest, merged); err != nil {
+		return err
+	}
+
+	var now struct {
+		Env struct {
+			BaseURL string `json:"ANTHROPIC_BASE_URL"`
+		} `json:"env"`
+		Permissions     claudecode.Permissions `json:"permissions"`
+		DisableAllHooks bool                   `json:"disableAllHooks"`
+	}
+	if err := json.Unmarshal(merged, &now); err != nil {
+		return fmt.Errorf("init: %s: %w", dest, err)
+	}
+	if now.DisableAllHooks {
+		r.Notes = append(r.Notes, "Claude Code: "+dest+" sets disableAllHooks, so the scainer hooks will not run until you remove it.")
+	}
+	if p.Mode == policy.ModeDryRun {
+		r.Notes = append(r.Notes, "Claude Code: dry-run only adds audit hooks. After setting mode: enforce in the policy, run `scainer init` again to add file-read blocks and gateway routing.")
+		// Earlier versions added these in dry-run too. They cannot be told
+		// apart from the user's own entries, so report them, don't remove them.
+		if now.Env.BaseURL == opts.GatewayURL {
+			r.Notes = append(r.Notes, "Claude Code: "+dest+" already routes Claude through "+opts.GatewayURL+". Remove env.ANTHROPIC_BASE_URL if you did not intend this for the pilot.")
 		}
-		backedUp = true
+		if full.Permissions != nil && slices.ContainsFunc(full.Permissions.Deny, func(rule string) bool {
+			return slices.Contains(now.Permissions.Deny, rule)
+		}) {
+			r.Notes = append(r.Notes, "Claude Code: "+dest+" already blocks reads of some blocked_paths. Remove those permissions.deny rules if you did not intend this for the pilot.")
+		}
+	} else if now.Env.BaseURL != opts.GatewayURL {
+		r.Notes = append(r.Notes, "Claude Code: kept your existing ANTHROPIC_BASE_URL, so traffic does NOT go through the scainer gateway. Set it to "+opts.GatewayURL+" to route it.")
+	}
+	return nil
+}
+
+// write stores data at path and records the outcome. An existing file with
+// different contents is backed up first; an identical one is left alone.
+func (r *InitResult) write(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return err
+	}
+	existing, err := os.ReadFile(path)
+	switch {
+	case err == nil && bytes.Equal(existing, data):
+		r.UnchangedFiles = append(r.UnchangedFiles, path)
+		return nil
+	case err == nil:
+		bak, err := backup(path, existing)
+		if err != nil {
+			return fmt.Errorf("backup %s: %w", path, err)
+		}
+		r.BackedUpFiles = append(r.BackedUpFiles, bak)
+	case !os.IsNotExist(err):
+		return err
 	}
 	if err := os.WriteFile(path, data, 0o600); err != nil {
-		return backedUp, err
+		return err
 	}
-	return backedUp, nil
+	r.WrittenFiles = append(r.WrittenFiles, path)
+	return nil
+}
+
+// backup saves data as path.bak, or path.bak.1, path.bak.2 and so on when
+// earlier backups exist. A backup that already holds data is reused.
+func backup(path string, data []byte) (string, error) {
+	for i := 0; ; i++ {
+		bak := path + ".bak"
+		if i > 0 {
+			bak = fmt.Sprintf("%s.bak.%d", path, i)
+		}
+		f, err := os.OpenFile(bak, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if os.IsExist(err) {
+			if old, err := os.ReadFile(bak); err == nil && bytes.Equal(old, data) {
+				return bak, nil
+			}
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if _, err := f.Write(data); err != nil {
+			_ = f.Close()
+			return "", err
+		}
+		return bak, f.Close()
+	}
 }
 
 func shellQuote(s string) string {

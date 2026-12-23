@@ -177,15 +177,18 @@ func cmdInit(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if res.PolicyCreated {
-		fmt.Fprintf(stdout, "created policy: %s (mode: %s)\n", res.PolicyPath, *mode)
+		fmt.Fprintf(stdout, "created policy: %s (mode: %s)\n", res.PolicyPath, res.Mode)
 	} else {
-		fmt.Fprintf(stdout, "using existing policy: %s\n", res.PolicyPath)
+		fmt.Fprintf(stdout, "using existing policy: %s (mode: %s)\n", res.PolicyPath, res.Mode)
 	}
 	for _, f := range res.BackedUpFiles {
 		fmt.Fprintf(stdout, "backed up:      %s\n", f)
 	}
 	for _, f := range res.WrittenFiles {
 		fmt.Fprintf(stdout, "wrote config:   %s\n", f)
+	}
+	for _, f := range res.UnchangedFiles {
+		fmt.Fprintf(stdout, "up to date:     %s\n", f)
 	}
 	for _, n := range res.Notes {
 		fmt.Fprintf(stdout, "note: %s\n", n)
