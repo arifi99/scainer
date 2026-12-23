@@ -111,8 +111,28 @@ func (in *Inspector) CheckServer() error {
 	return nil
 }
 
-// InspectRequest inspects a client -> MCP server JSON-RPC 2.0 frame.
+// reportUnscannable audits a message that could not be decoded for scanning and
+// reports whether it must be blocked.
+func (in *Inspector) reportUnscannable(surface string) bool {
+	enforced := in.policy != nil && in.policy.Mode == policy.ModeEnforce
+	outcome := "dry-run"
+	if enforced {
+		outcome = "blocked"
+	}
+	in.log.Log(audit.Event{
+		Surface: surface, Agent: in.serverName, Action: policy.ActionBlock,
+		Enforced: enforced, Outcome: outcome,
+		RuleIDs: []string{"mcp-unscannable"}, Matches: 1,
+	})
+	return enforced
+}
+
+// InspectRequest inspects a client -> MCP server JSON-RPC 2.0 frame, which may
+// be a batch.
 func (in *Inspector) InspectRequest(raw []byte) Decision {
+	if items, ok := decodeBatch(raw); ok {
+		return in.inspectRequestBatch(raw, items)
+	}
 	msg, ok := decodeJSONObject(raw)
 	if !ok {
 		return Decision{Forward: raw, Outcome: "clean"}
@@ -226,21 +246,109 @@ func (in *Inspector) InspectRequest(raw []byte) Decision {
 	return Decision{Forward: raw, Outcome: "clean"}
 }
 
-// InspectResponse inspects an MCP server -> client JSON-RPC 2.0 frame.
+// inspectRequestBatch inspects each message of a batch. One blocked message
+// holds back the whole batch, and every request in it gets an error reply so
+// that the client is not left waiting.
+func (in *Inspector) inspectRequestBatch(raw []byte, items []json.RawMessage) Decision {
+	decs := make([]Decision, len(items))
+	outcome := "clean"
+	for i, item := range items {
+		if _, nested := decodeBatch(item); nested {
+			// Not valid JSON-RPC, and recursing would re-parse every level.
+			decs[i] = Decision{Forward: item, Outcome: "dry-run"}
+			if in.reportUnscannable("mcp-request") {
+				decs[i] = Decision{BlockReply: jsonRPCError(nil, errCodeRequestBlocked, "Blocked by scainer policy: nested batches are not allowed"), Outcome: "blocked"}
+			}
+		} else {
+			decs[i] = in.InspectRequest(item)
+		}
+		outcome = strongerOutcome(outcome, decs[i].Outcome)
+	}
+	switch outcome {
+	case "blocked":
+		var replies []json.RawMessage
+		for i, item := range items {
+			if decs[i].BlockReply != nil {
+				replies = append(replies, decs[i].BlockReply)
+				continue
+			}
+			msg, _ := decodeJSONObject(item)
+			if method, _ := msg["method"].(string); method == "" || msg["id"] == nil {
+				continue
+			}
+			in.popPending(msg["id"])
+			replies = append(replies, jsonRPCError(msg["id"], errCodeRequestBlocked, "Not sent: another message in this batch was blocked by scainer policy"))
+		}
+		return Decision{BlockReply: marshalBatch(replies), Outcome: outcome}
+	case "redacted":
+		return Decision{Forward: marshalBatch(forwards(decs)), Outcome: outcome}
+	}
+	return Decision{Forward: raw, Outcome: outcome}
+}
+
+// InspectResponse inspects an MCP server -> client JSON-RPC 2.0 frame, which
+// may be a batch. Both results and errors are scanned. A frame that is not JSON
+// is scanned as text.
 func (in *Inspector) InspectResponse(raw []byte) Decision {
+	if items, ok := decodeBatch(raw); ok {
+		decs := make([]Decision, len(items))
+		outcome := "clean"
+		for i, item := range items {
+			if _, nested := decodeBatch(item); nested {
+				decs[i] = in.inspectErrorBody(item) // not valid JSON-RPC; scan it whole
+			} else {
+				decs[i] = in.InspectResponse(item)
+			}
+			outcome = strongerOutcome(outcome, decs[i].Outcome)
+		}
+		if outcome == "blocked" || outcome == "redacted" {
+			return Decision{Forward: marshalBatch(forwards(decs)), Outcome: outcome}
+		}
+		return Decision{Forward: raw, Outcome: outcome}
+	}
+
 	msg, ok := decodeJSONObject(raw)
 	if !ok {
+		return in.inspectErrorBody(raw)
+	}
+	_, hasResult := msg["result"]
+	_, hasError := msg["error"]
+	if !hasResult && !hasError {
 		return Decision{Forward: raw, Outcome: "clean"}
 	}
-	resultVal, hasResult := msg["result"]
-	if !hasResult {
-		return Decision{Forward: raw, Outcome: "clean"}
-	}
-	id := msg["id"]
-	toolName := in.popPending(id)
-
 	w := &jsonWalker{scan: in.eng.Scan}
-	msg["result"] = w.walk(resultVal)
+	for _, k := range []string{"result", "error"} {
+		if v, ok := msg[k]; ok {
+			msg[k] = w.walk(v)
+		}
+	}
+	return in.decideResponse(raw, msg["id"], msg, w)
+}
+
+// inspectErrorBody scans a whole server -> client body that need not be a
+// JSON-RPC message, such as the body of an HTTP error.
+func (in *Inspector) inspectErrorBody(raw []byte) Decision {
+	w := &jsonWalker{scan: in.eng.Scan}
+	v, ok := decodeJSON(raw)
+	if !ok {
+		redacted, _ := w.walk(string(raw)).(string)
+		d := in.decideResponse(raw, nil, nil, w)
+		if d.Outcome == "redacted" {
+			d.Forward = []byte(redacted)
+		}
+		return d
+	}
+	var id any
+	if msg, ok := v.(map[string]any); ok {
+		id = msg["id"]
+	}
+	return in.decideResponse(raw, id, w.walk(v), w)
+}
+
+// decideResponse audits what w found in a server message and picks the bytes to
+// forward: raw, the redacted value, or an error reply.
+func (in *Inspector) decideResponse(raw []byte, id, redacted any, w *jsonWalker) Decision {
+	toolName := in.popPending(id)
 	outcome := resultOutcome(w.res)
 	if !w.res.Clean() {
 		in.log.Log(audit.Event{
@@ -251,13 +359,16 @@ func (in *Inspector) InspectResponse(raw []byte) Decision {
 	}
 	switch outcome {
 	case "blocked":
+		if !in.eng.Scan(idKey(id)).Clean() {
+			id = nil // do not echo a sensitive value back as the id
+		}
 		return Decision{
 			Forward: jsonRPCError(id, errCodeResponseBlocked, "Tool output blocked by scainer policy. Rules: "+strings.Join(w.res.RuleIDs(), ", ")+"."),
 			Outcome: "blocked",
 		}
 	case "redacted":
 		if w.mutated {
-			if rewritten, err := json.Marshal(msg); err == nil {
+			if rewritten, err := json.Marshal(redacted); err == nil {
 				return Decision{Forward: rewritten, Outcome: "redacted"}
 			}
 		}
@@ -310,7 +421,8 @@ func idKey(id any) string {
 	return string(b)
 }
 
-func decodeJSONObject(raw []byte) (map[string]any, bool) {
+// decodeJSON decodes raw if it holds exactly one JSON value.
+func decodeJSON(raw []byte) (any, bool) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var v any
@@ -321,8 +433,49 @@ func decodeJSONObject(raw []byte) (map[string]any, bool) {
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return nil, false
 	}
+	return v, true
+}
+
+func decodeJSONObject(raw []byte) (map[string]any, bool) {
+	v, ok := decodeJSON(raw)
+	if !ok {
+		return nil, false
+	}
 	m, ok := v.(map[string]any)
 	return m, ok
+}
+
+// decodeBatch splits a JSON-RPC batch into its messages.
+func decodeBatch(raw []byte) ([]json.RawMessage, bool) {
+	if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte{'['}) {
+		return nil, false
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, false
+	}
+	return items, true
+}
+
+func marshalBatch(items []json.RawMessage) []byte {
+	b, _ := json.Marshal(items)
+	return b
+}
+
+func forwards(decs []Decision) []json.RawMessage {
+	out := make([]json.RawMessage, len(decs))
+	for i, d := range decs {
+		out[i] = d.Forward
+	}
+	return out
+}
+
+func strongerOutcome(a, b string) string {
+	rank := map[string]int{"clean": 0, "allowed": 1, "dry-run": 1, "redacted": 2, "blocked": 3}
+	if rank[b] > rank[a] {
+		return b
+	}
+	return a
 }
 
 func jsonRPCError(id any, code int, msg string) []byte {
