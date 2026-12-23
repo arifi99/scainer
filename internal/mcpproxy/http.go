@@ -154,6 +154,9 @@ func inspectHTTPResponse(resp *http.Response, insp *Inspector) error {
 		dec = insp.InspectResponse(body)
 	}
 	if dec.Outcome == "blocked" {
+		if len(dec.Forward) == 0 { // everything was dropped, but JSON needs a body
+			dec.Forward = jsonRPCError(nil, errCodeResponseBlocked, "Blocked by scainer policy")
+		}
 		resp.Header.Set("Content-Type", "application/json")
 	}
 	resp.Header.Del("Content-Encoding")
@@ -255,6 +258,11 @@ func (s *mcpSSEBody) nextEvent() error {
 	for _, h := range headers {
 		s.out.WriteString(h)
 		s.out.WriteByte('\n')
+	}
+	if len(dec.Forward) == 0 {
+		// Dropped. Keep the other fields: an id still marks the resume point.
+		s.out.WriteByte('\n')
+		return nil
 	}
 	for _, line := range strings.Split(string(dec.Forward), "\n") {
 		s.out.WriteString("data: ")
